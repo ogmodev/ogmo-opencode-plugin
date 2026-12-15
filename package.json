@@ -1,0 +1,34 @@
+{
+  "name": "ogmo-opencode-plugin",
+  "version": "0.1.0",
+  "description": "OpenCode v2 plugin that keeps model choices aligned with the OpenCode Go model optimizer payload.",
+  "type": "module",
+  "main": "index.js",
+  "exports": "./index.js",
+  "private": true,
+  "license": "MIT",
+  "author": "OGMO contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ogmodev/ogmo-opencode-plugin.git"
+  },
+  "homepage": "https://ogmo.dev/ogmo-opencode-plugin/",
+  "bugs": "https://github.com/ogmodev/ogmo-opencode-plugin/issues",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit -p jsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}

@@ -1,0 +1,175 @@
+# OGMO — OpenCode Go model plugin
+
+OGMO is an [OpenCode](https://opencode.ai) v2 plugin that keeps OpenCode's
+model choices aligned with the models the
+[OGMO optimizer](https://github.com/ogmodev/ogmo) at
+[ogmo.dev/ogmo](https://ogmo.dev/ogmo/) selects, reading its payload at
+`https://ogmo.dev/ogmo/select.json`. It never writes your configuration
+files; it applies models in memory through the OpenCode v2 transform API
+and caches the last good payload in OpenCode's own plugin storage. The
+plugin id is `ogmo`, the npm package is `ogmo-opencode-plugin`, and the
+repository is `ogmodev/ogmo-opencode-plugin`.
+
+> **Minimum OpenCode version: 2.4.5.** There is no verified
+> `engines.opencode` declaration that OpenCode reads; the minimum is
+> enforced at runtime by the API-surface guard, which checks the v2
+> plugin API at startup (`engines.node >= 22` is the only `engines`
+> entry) and fails loudly (one `[ogmo]` error line, nothing registered)
+> on older binaries.
+> **OpenCode v1 is not supported** — there is no v1 `server()` shim; on v1
+> the package has no `server` export, so v1's loader rejects it instead of
+> silently running a partial plugin.
+
+## What it does
+
+In priority order:
+
+1. **Default model.** Sets OpenCode's default model to the optimizer pick
+   for a configurable tier (`heavy`, `balanced`, `light`, `free`; default
+   `balanced`) at startup and whenever the payload changes.
+2. **Native tier profiles.** Creates or updates four primary agents —
+   `ogmo-heavy`, `ogmo-balanced`, `ogmo-light`, `ogmo-free` — each carrying
+   that tier's optimizer model and a short "when to use me" description, so
+   you can select a tier directly.
+3. **GSD add-on.** When open-gsd agents are present, sets every `gsd-*`
+   agent's model from the mapping below, replacing stale baked-in models at
+   runtime instead of editing generated `gsd-*.md` files.
+
+It refreshes the payload on a schedule (default every 4 hours; short-lived
+processes like `opencode run` use the shared cache instead), is idempotent,
+and never fails silently: a failed refresh keeps the last good payload and
+logs a visible `[ogmo]` error.
+
+## Install
+
+Plugins load with options only through the `opencode.json` entry, using the
+object form (the tuple form `["pkg", {…}]` is rejected by OpenCode 2.4.5).
+The current install method is a local-directory entry pointing at a
+checkout of this repository:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "/absolute/path/to/ogmo-opencode-plugin",
+      "options": { "defaultTier": "balanced", "gsd": "auto" }
+    }
+  ]
+}
+```
+
+Package-path rule (the same resolution the probe exercises): the value
+must be a directory — a file path is rejected. A relative path resolves
+relative to the `opencode.json(c)` file that declares it (the probe uses
+`"./ext/ogmo-probe"` under its isolated config directory); an absolute
+path is used as-is (the smoke script points `"package"` at this
+repository's absolute path).
+
+The plugin is plain ESM JavaScript with no runtime dependencies, so a
+local directory entry loads with no `npm install`.
+
+After publishing to npm, the same entry will work through the package
+name instead:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "ogmo-opencode-plugin",
+      "options": { "defaultTier": "balanced", "gsd": "auto" }
+    }
+  ]
+}
+```
+
+## Options
+
+| Option | Type | Default | Notes |
+|---|---|---|---|
+| `enabled` | boolean | `true` | When `false`, no transforms and no timer. |
+| `plan` | `"go" \| "go-plus" \| "go-teams"` | `"go"` | Optimizer plan to read. |
+| `workload` | `"general" \| "engineering" \| "fast"` | `"general"` | Optimizer workload profile. |
+| `defaultTier` | `"heavy" \| "balanced" \| "light" \| "free" \| "off"` | `"balanced"` | Tier used for OpenCode's default model. `"off"` leaves the default model untouched. |
+| `intervalHours` | integer `1..168` | `4` | Refresh interval. |
+| `payloadUrl` | string | `https://ogmo.dev/ogmo/select.json` | Must be `https://`. Redirects must stay HTTPS (max 3). |
+| `gsd` | `"auto" \| "on" \| "off"` | `"auto"` | GSD add-on: `auto` enables it when a `gsd-*` agent is present, `on` always applies it, `off` never touches `gsd-*` agents. |
+| `agents` | object | `{}` | Per-agent tier overrides, e.g. `{ "gsd-doc-classifier": "free" }`. Values are `heavy`/`balanced`/`light`/`free`; merged last. |
+
+Unknown keys are ignored with a warning. Invalid values log one
+`[ogmo] invalid options: …` line and the plugin registers nothing — existing
+agent models are left untouched rather than half-applying a bad
+configuration. Example with overrides:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "/absolute/path/to/ogmo-opencode-plugin",
+      "options": {
+        "plan": "go",
+        "workload": "general",
+        "defaultTier": "balanced",
+        "intervalHours": 4,
+        "gsd": "auto",
+        "agents": { "gsd-doc-classifier": "free" }
+      }
+    }
+  ]
+}
+```
+
+## Precedence note: the default model
+
+Measured precedence on OpenCode 2.4.5 is: explicit `-m` flag, then OGMO's
+default model, then a static `"model"` key in `opencode.json`, then
+OpenCode's built-in default.
+
+That means **enabling OGMO's default model replaces a `model` you pinned in
+`opencode.json`**. If you pin a model there (for example a self-hosted one)
+and want to keep it while still getting the tier agents and the GSD
+add-on, set `"defaultTier": "off"`. OGMO logs the tier and model it sets as
+the default at startup so the override is visible.
+
+## GSD add-on
+
+Each of the 36 open-gsd agents carries a routing tier in the GSD model
+catalog; OGMO maps them as follows:
+
+- GSD `heavy` → OGMO `heavy` (for example `gsd-planner`, `gsd-debugger`)
+- GSD `standard` → OGMO `balanced` (for example `gsd-executor`, `gsd-verifier`)
+- GSD `light` → OGMO `light` (for example `gsd-codebase-mapper`, `gsd-doc-verifier`)
+
+OGMO `free` is **opt-in only** and is never selected by the default rule:
+the optimizer's free tier is the zero-cost bucket (unbenchmarked, with
+different retention terms), so it is a reasonable explicit per-agent choice
+— `{ "agents": { "gsd-doc-classifier": "free" } }` — but not a safe
+automatic default. Unknown `gsd-*` agents (for example from a future
+open-gsd release) default to `balanced` with one log line naming the agent.
+
+Detection uses the agents OpenCode actually loaded in the current process:
+with `gsd: "auto"` the mapping applies when at least one `gsd-*` agent id
+is present. The plugin keys on agent id, so primary and `.compact.md`
+variants of the same agent are handled identically.
+
+Some setups bake optimizer models into GSD configuration and the generated
+`gsd-*.md` files at install time. The recommended setup is plugin-only for
+models: point GSD's OpenCode tier overrides at `inherit` (so GSD omits the
+model and the spawned agent inherits OGMO's configuration) and let this
+plugin be the single model authority. See `docs/DESIGN.md` for details.
+
+## Development
+
+```bash
+npm test            # node:test unit + fake-ctx behaviour tests
+npm run typecheck   # tsc --noEmit with checkJs + strict
+bash scripts/probe-ogmo-plugin.sh   # verified API probe (isolated)
+bash scripts/smoke-ogmo.sh          # isolated end-to-end test of this package
+```
+
+Both scripts are fully isolated (temporary `HOME` and XDG dirs, proven with
+`opencode debug paths`) and never touch your real OpenCode config. The
+smoke test fetches the real public payload over the network.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

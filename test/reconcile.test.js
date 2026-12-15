@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  TIER_PROFILES,
+  agentMatches,
+  applyDesiredToEditor,
+  appliedFromDesired,
+  computeDesired,
+  diffDesired,
+  modelRef,
+} from "../src/reconcile.js";
+
+const TIERS = {
+  heavy: "opencode-go/heavy-model",
+  balanced: "opencode-go/balanced-model",
+  light: "opencode-go/light-model",
+  free: "opencode-go/free-model",
+};
+
+/**
+ * Minimal editor double: Map-backed draft with list/get/update.
+ * @param {Array<{ id: string, model?: { id: string, providerID: string }, mode?: string, description?: string }>} initial
+ */
+function fakeEditor(initial) {
+  const draft = new Map(initial.map((agent) => [agent.id, { ...agent }]));
+  /** @type {string[]} */
+  const updates = [];
+  return {
+    updates,
+    draft,
+    list() {
+      return [...draft.values()].map((agent) => ({ ...agent }));
+    },
+    /** @param {string} id */
+    get(id) {
+      const agent = draft.get(id);
+      return agent ? { ...agent } : undefined;
+    },
+    /**
+     * @param {string} id
+     * @param {(agent: Record<string, unknown>) => void} mutate
+     */
+    update(id, mutate) {
+      updates.push(id);
+      const agent = draft.get(id) ?? { id };
+      mutate(agent);
+      draft.set(id, agent);
+    },
+  };
+}
+
+test("modelRef splits at the first slash", () => {
+  assert.deepEqual(modelRef("opencode-go/minimax-m4"), {
+    id: "minimax-m4",
+    providerID: "opencode-go",
+  });
+  assert.deepEqual(modelRef("opencode-go/a/b"), {
+    id: "a/b",
+    providerID: "opencode-go",
+  });
+});
+
+test("computeDesired creates the four tier profiles as primary agents", () => {
+  const desired = computeDesired({ tiers: TIERS });
+  assert.equal(desired.agents.size, 4);
+  for (const profile of TIER_PROFILES) {
+    const agent = desired.agents.get(profile.id);
+    assert.ok(agent, profile.id);
+    assert.equal(
+      agent.model,
+      TIERS[/** @type {keyof typeof TIERS} */ (profile.tier)],
+    );
+    assert.equal(agent.mode, "primary");
+    assert.equal(agent.description, profile.description);
+    assert.ok(agent.description.length > 0);
+  }
+  assert.equal(desired.defaultModel, TIERS.balanced);
+});
+
+test("computeDesired default model follows defaultTier, and off disables it", () => {
+  assert.equal(
+    computeDesired({ tiers: TIERS, defaultTier: "heavy" }).defaultModel,
+    TIERS.heavy,
+  );
+  assert.equal(
+    computeDesired({ tiers: TIERS, defaultTier: "free" }).defaultModel,
+    TIERS.free,
+  );
+  assert.equal(
+    computeDesired({ tiers: TIERS, defaultTier: "off" }).defaultModel,
+    null,
+  );
+});
+
+test("computeDesired with no tiers is empty", () => {
+  const desired = computeDesired({ tiers: null });
+  assert.equal(desired.agents.size, 0);
+  assert.equal(desired.defaultModel, null);
+});
+
+test("computeDesired maps present gsd agents and skips absent ones", () => {
+  const desired = computeDesired({
+    tiers: TIERS,
+    presentIds: ["build", "gsd-planner", "gsd-codebase-mapper"],
+  });
+  assert.equal(desired.agents.get("gsd-planner")?.model, TIERS.heavy);
+  assert.equal(desired.agents.get("gsd-codebase-mapper")?.model, TIERS.light);
+  // GSD entries manage the model only.
+  assert.equal(desired.agents.get("gsd-planner")?.mode, undefined);
+  assert.equal(desired.agents.has("gsd-executor"), false);
+});
+
+test("computeDesired applies per-agent overrides last, including free", () => {
+  const desired = computeDesired({
+    tiers: TIERS,
+    presentIds: ["gsd-planner", "gsd-doc-classifier"],
+    overrides: { "gsd-planner": "light", "gsd-doc-classifier": "free" },
+  });
+  assert.equal(desired.agents.get("gsd-planner")?.model, TIERS.light);
+  assert.equal(desired.agents.get("gsd-doc-classifier")?.model, TIERS.free);
+});
+
+test("computeDesired skips overrides for agents that are not present", () => {
+  const desired = computeDesired({
+    tiers: TIERS,
+    presentIds: ["build"],
+    overrides: { "ghost-agent": "free" },
+  });
+  assert.equal(desired.agents.has("ghost-agent"), false);
+});
+
+test("computeDesired never defaults a gsd agent to free without an override", () => {
+  const desired = computeDesired({
+    tiers: TIERS,
+    presentIds: ["gsd-doc-classifier", "gsd-unknown-future"],
+  });
+  assert.equal(desired.agents.get("gsd-doc-classifier")?.model, TIERS.light);
+  assert.equal(desired.agents.get("gsd-unknown-future")?.model, TIERS.balanced);
+});
+
+test("computeDesired with gsd off touches no gsd agents, even via override", () => {
+  const desired = computeDesired({
+    tiers: TIERS,
+    presentIds: ["gsd-planner"],
+    gsdMode: "off",
+    overrides: { "gsd-planner": "free" },
+  });
+  assert.equal(desired.agents.has("gsd-planner"), false);
+});
+
+test("computeDesired reports unknown gsd agents via onUnknown", () => {
+  /** @type {string[]} */
+  const unknown = [];
+  computeDesired({
+    tiers: TIERS,
+    presentIds: ["gsd-future"],
+    onUnknown: (id) => unknown.push(id),
+  });
+  assert.deepEqual(unknown, ["gsd-future"]);
+});
+
+test("applyDesiredToEditor upserts absent tier agents as primary", () => {
+  const editor = fakeEditor([]);
+  const desired = computeDesired({ tiers: TIERS });
+  const changed = applyDesiredToEditor(editor, desired.agents);
+  assert.deepEqual(changed.sort(), TIER_PROFILES.map((p) => p.id).sort());
+  const heavy = editor.draft.get("ogmo-heavy");
+  assert.deepEqual(heavy?.model, { id: "heavy-model", providerID: "opencode-go" });
+  assert.equal(heavy?.mode, "primary");
+});
+
+test("applyDesiredToEditor skips updates that already match model, mode, description", () => {
+  const profile = TIER_PROFILES[1]; // balanced
+  const editor = fakeEditor([
+    {
+      id: profile.id,
+      model: { id: "balanced-model", providerID: "opencode-go" },
+      mode: "primary",
+      description: profile.description,
+    },
+  ]);
+  const desired = computeDesired({ tiers: TIERS });
+  applyDesiredToEditor(editor, desired.agents);
+  assert.ok(!editor.updates.includes(profile.id));
+  // The other three profiles still needed creating.
+  assert.equal(editor.updates.length, 3);
+});
+
+test("applyDesiredToEditor updates when only the description differs", () => {
+  const profile = TIER_PROFILES[0];
+  const editor = fakeEditor([
+    {
+      id: profile.id,
+      model: { id: "heavy-model", providerID: "opencode-go" },
+      mode: "primary",
+      description: "stale words",
+    },
+  ]);
+  const desired = computeDesired({ tiers: TIERS });
+  applyDesiredToEditor(editor, desired.agents);
+  assert.ok(editor.updates.includes(profile.id));
+  assert.equal(editor.draft.get(profile.id)?.description, profile.description);
+});
+
+test("applyDesiredToEditor skips a gsd agent whose model already matches", () => {
+  const editor = fakeEditor([
+    {
+      id: "gsd-planner",
+      model: { id: "heavy-model", providerID: "opencode-go" },
+      mode: "subagent",
+      description: "planner words",
+    },
+  ]);
+  const desired = computeDesired({ tiers: TIERS, presentIds: ["gsd-planner"] });
+  const changed = applyDesiredToEditor(editor, desired.agents);
+  assert.ok(!changed.includes("gsd-planner"));
+  // Mode/description of a gsd agent are not ours to manage.
+  assert.equal(editor.draft.get("gsd-planner")?.mode, "subagent");
+});
+
+test("agentMatches handles string models defensively", () => {
+  assert.equal(
+    agentMatches({ model: "opencode-go/heavy-model" }, { model: TIERS.heavy }),
+    true,
+  );
+  assert.equal(
+    agentMatches({ model: "opencode-go/other" }, { model: TIERS.heavy }),
+    false,
+  );
+  assert.equal(agentMatches(undefined, { model: TIERS.heavy }), false);
+  assert.equal(agentMatches({}, { model: TIERS.heavy }), false);
+});
+
+test("diffDesired: unchanged map means no reloads", () => {
+  const applied = appliedFromDesired(computeDesired({ tiers: TIERS }));
+  const diff = diffDesired(applied, applied);
+  assert.equal(diff.agentsChanged, false);
+  assert.equal(diff.defaultChanged, false);
+  assert.deepEqual(diff.changedAgentIds, []);
+});
+
+test("diffDesired: a changed tier model changes its agents and the default", () => {
+  const before = appliedFromDesired(computeDesired({ tiers: TIERS }));
+  const after = appliedFromDesired(
+    computeDesired({ tiers: { ...TIERS, balanced: "opencode-go/new-balanced" } }),
+  );
+  const diff = diffDesired(before, after);
+  assert.equal(diff.agentsChanged, true);
+  assert.equal(diff.defaultChanged, true);
+  assert.ok(diff.changedAgentIds.includes("ogmo-balanced"));
+});
+
+test("diffDesired: a free-only change does not change the default", () => {
+  const before = appliedFromDesired(computeDesired({ tiers: TIERS }));
+  const after = appliedFromDesired(
+    computeDesired({ tiers: { ...TIERS, free: "opencode-go/new-free" } }),
+  );
+  const diff = diffDesired(before, after);
+  assert.equal(diff.agentsChanged, true);
+  assert.equal(diff.defaultChanged, false);
+  assert.deepEqual(diff.changedAgentIds, ["ogmo-free"]);
+});
+
+test("diffDesired: an agent dropping out of desired counts as changed", () => {
+  const before = {
+    agents: { "ogmo-heavy": TIERS.heavy, "gsd-gone": TIERS.light },
+    defaultModel: TIERS.balanced,
+  };
+  const after = { agents: { "ogmo-heavy": TIERS.heavy }, defaultModel: TIERS.balanced };
+  const diff = diffDesired(before, after);
+  assert.equal(diff.agentsChanged, true);
+  assert.ok(diff.changedAgentIds.includes("gsd-gone"));
+});

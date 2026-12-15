@@ -1,0 +1,176 @@
+// Plugin option parsing and validation. Hand-written; unknown keys warn, invalid
+// values are collected so the caller can log one line and register nothing.
+
+import { PLANS, TIERS, WORKLOADS } from "./payload.js";
+
+/** @type {string} */
+export const DEFAULT_PAYLOAD_URL =
+  "https://ogmo.dev/ogmo/select.json";
+
+/** @type {number} */
+export const DEFAULT_INTERVAL_HOURS = 4;
+
+/** @type {number} */
+export const MIN_INTERVAL_HOURS = 1;
+
+/** @type {number} */
+export const MAX_INTERVAL_HOURS = 168;
+
+/** @type {readonly string[]} */
+export const KNOWN_OPTION_KEYS = [
+  "enabled",
+  "plan",
+  "workload",
+  "defaultTier",
+  "intervalHours",
+  "payloadUrl",
+  "gsd",
+  "agents",
+];
+
+/**
+ * @typedef {Object} PluginOptions
+ * @property {boolean} enabled
+ * @property {string} plan
+ * @property {string} workload
+ * @property {string} defaultTier
+ * @property {number} intervalHours
+ * @property {string} payloadUrl
+ * @property {string} gsd
+ * @property {Record<string, string>} agents
+ *
+ * @typedef {{ options: PluginOptions, warnings: string[], errors: string[] } | { options: null, warnings: string[], errors: string[] }} ParseResult
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validates raw `ctx.options` and fills in defaults.
+ * @param {unknown} raw
+ * @returns {ParseResult}
+ */
+export function parseOptions(raw) {
+  /** @type {string[]} */
+  const warnings = [];
+  /** @type {string[]} */
+  const errors = [];
+
+  if (raw === undefined || raw === null) {
+    raw = {};
+  }
+  if (!isRecord(raw)) {
+    return { options: null, warnings, errors: ["options must be an object"] };
+  }
+
+  const unknownKeys = Object.keys(raw).filter((key) => !KNOWN_OPTION_KEYS.includes(key));
+  if (unknownKeys.length > 0) {
+    warnings.push(`unknown option(s): ${unknownKeys.join(", ")}`);
+  }
+
+  /** @type {PluginOptions} */
+  const options = {
+    enabled: true,
+    plan: "go",
+    workload: "general",
+    defaultTier: "balanced",
+    intervalHours: DEFAULT_INTERVAL_HOURS,
+    payloadUrl: DEFAULT_PAYLOAD_URL,
+    gsd: "auto",
+    agents: {},
+  };
+
+  if (raw.enabled !== undefined) {
+    if (typeof raw.enabled === "boolean") {
+      options.enabled = raw.enabled;
+    } else {
+      errors.push("enabled must be a boolean");
+    }
+  }
+
+  if (raw.plan !== undefined) {
+    if (typeof raw.plan === "string" && PLANS.includes(raw.plan)) {
+      options.plan = raw.plan;
+    } else {
+      errors.push(`plan must be one of ${PLANS.join(", ")}`);
+    }
+  }
+  if (raw.workload !== undefined) {
+    if (typeof raw.workload === "string" && WORKLOADS.includes(raw.workload)) {
+      options.workload = raw.workload;
+    } else {
+      errors.push(`workload must be one of ${WORKLOADS.join(", ")}`);
+    }
+  }
+  if (raw.defaultTier !== undefined) {
+    if (
+      typeof raw.defaultTier === "string" &&
+      [...TIERS, "off"].includes(raw.defaultTier)
+    ) {
+      options.defaultTier = raw.defaultTier;
+    } else {
+      errors.push(`defaultTier must be one of ${[...TIERS, "off"].join(", ")}`);
+    }
+  }
+  if (raw.gsd !== undefined) {
+    if (typeof raw.gsd === "string" && ["auto", "on", "off"].includes(raw.gsd)) {
+      options.gsd = raw.gsd;
+    } else {
+      errors.push("gsd must be one of auto, on, off");
+    }
+  }
+
+  if (raw.intervalHours !== undefined) {
+    const value = raw.intervalHours;
+    if (
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= MIN_INTERVAL_HOURS &&
+      value <= MAX_INTERVAL_HOURS
+    ) {
+      options.intervalHours = value;
+    } else {
+      errors.push(
+        `intervalHours must be an integer between ${MIN_INTERVAL_HOURS} and ${MAX_INTERVAL_HOURS}`,
+      );
+    }
+  }
+
+  if (raw.payloadUrl !== undefined) {
+    const value = raw.payloadUrl;
+    if (typeof value === "string" && value.startsWith("https://")) {
+      options.payloadUrl = value;
+    } else {
+      errors.push("payloadUrl must use HTTPS");
+    }
+  }
+
+  if (raw.agents !== undefined) {
+    if (!isRecord(raw.agents)) {
+      errors.push("agents must be an object mapping agent ids to tiers");
+    } else {
+      /** @type {Record<string, string>} */
+      const agents = {};
+      for (const [agentId, tier] of Object.entries(raw.agents)) {
+        if (agentId === "") {
+          errors.push("agents keys must be non-empty agent ids");
+        } else if (typeof tier !== "string" || !TIERS.includes(tier)) {
+          errors.push(`agents.${agentId} must be one of ${TIERS.join(", ")}`);
+        } else {
+          agents[agentId] = tier;
+        }
+      }
+      options.agents = agents;
+    }
+  }
+
+  if (errors.length > 0) {
+    return { options: null, warnings, errors };
+  }
+  return { options, warnings, errors };
+}
