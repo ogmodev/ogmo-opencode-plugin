@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OGMO for OpenCode</title>
+<meta name="description" content="OpenCode v2 plugin that applies the OpenCode Go models OGMO selects: default model, tier agents and GSD agent models.">
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
+  code, pre { font-size: 0.95em; }
+  pre { overflow-x: auto; padding: 0.75rem; border: 1px solid #8884; border-radius: 4px; }
+</style>
+</head>
+<body>
+<p><a href="/">OGMO</a></p>
+<h1>OGMO for OpenCode</h1>
+<p>An <a href="https://opencode.ai">OpenCode</a> v2 plugin that applies the OpenCode Go models that the <a href="/ogmo/">OGMO optimizer</a> selects. It works in memory and never writes your configuration files.</p>
+<ol>
+  <li><strong>Default model.</strong> Sets the default model to the pick for a chosen tier (<code>heavy</code>, <code>balanced</code>, <code>light</code> or <code>free</code>; default <code>balanced</code>).</li>
+  <li><strong>Tier agents.</strong> Adds <code>ogmo-heavy</code>, <code>ogmo-balanced</code>, <code>ogmo-light</code> and <code>ogmo-free</code> primary agents.</li>
+  <li><strong>GSD add-on.</strong> When open-gsd agents are present, sets each <code>gsd-*</code> agent's model at runtime.</li>
+</ol>
+<p>It refreshes <a href="/ogmo/select.json"><code>ogmo.dev/ogmo/select.json</code></a> every 4 hours by default and keeps the last good payload if a refresh fails.</p>
+<h2>Install</h2>
+<p>Requires OpenCode 2.4.5 or later. OpenCode v1 is not supported. Clone the repository and add an entry to <code>opencode.json</code>:</p>
+<pre><code>{
+  "plugins": [
+    {
+      "package": "/absolute/path/to/ogmo-opencode-plugin",
+      "options": { "defaultTier": "balanced", "gsd": "auto" }
+    }
+  ]
+}</code></pre>
+<p>Source and documentation: <a href="https://github.com/ogmodev/ogmo-opencode-plugin">github.com/ogmodev/ogmo-opencode-plugin</a></p>
+</body>
+</html>
