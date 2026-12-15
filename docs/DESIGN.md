@@ -291,7 +291,26 @@ The GSD model catalog gives each of its 36 agents a routing tier and an adaptive
 - GSD `heavy` (adaptive alias `opus`) → OGMO `heavy`
 - GSD `standard` (`sonnet`) → OGMO `balanced`
 - GSD `light` (`haiku`) → OGMO `light`
-- OGMO `free` is **opt-in only** and is never selected by this default rule.
+- OGMO `free` is **opt-in only** under the default `standard` profile and is never selected by that default rule.
+
+That default mapping is the `standard` GSD profile. `gsdProfile` selects a
+named routing-tier → OGMO-tier map, and `gsdTiers` overrides individual
+routing tiers on top of it:
+
+| Profile | GSD `heavy` | GSD `standard` | GSD `light` |
+|---|---|---|---|
+| `standard` (default) | `heavy` | `balanced` | `light` |
+| `budget` | `balanced` | `light` | `free` |
+| `free` | `free` | `free` | `free` |
+
+`budget` maps every GSD agent one tier down from the standard mapping, so
+no GSD agent is placed on the `heavy` tier under `budget`. Precedence is
+`gsdProfile` → `gsdTiers` → `agents`: `gsdTiers` entries overlay the chosen
+profile, and per-agent `agents` overrides win last. `gsdProfile` and
+`gsdTiers` affect only this GSD mapping; `defaultTier` and the four
+`ogmo-*` tier profiles are completely unaffected. Selecting `budget` or
+`free` (or a `gsdTiers` entry mapping to `free`) is an explicit opt-in to
+the `free` tier for the affected routing tiers.
 
 Why `free` is opt-in: the optimizer's `free` tier is the zero-cost bucket, not a quality tier. In
 the published payload its explanation has `aa_iq: null`, `aa_engineering: null`, `speed_tps:
@@ -304,12 +323,17 @@ do that by default and lets the user opt in per agent.
 
 Per-agent overrides are merged last: `agents: { "<agent-id>": "<tier>" }`. Keys may be any
 OpenCode agent id; GSD ids are the intended use. Unknown `gsd-*` agents (a future GSD agent not in
-the bundled table) default to `balanced` and log one line naming the agent.
+the bundled table) default via the effective profile's `standard` routing tier — `balanced`
+under `standard`, `light` under `budget`, `free` under `free` — and log one line naming the
+agent (for example `unknown gsd agent gsd-future; defaulting to light` under `budget`).
 
 ### Full agent table
 
 Source: `@opengsd/gsd-core` `gsd-core/bin/shared/model-catalog.json` (`agents.*.routingTier`,
 `agents.*.phaseType`) and its `adaptiveTierMap`. This is every agent in `MODEL_PROFILES`.
+The "Default OGMO tier" column is the tier under the `standard` profile (the default);
+under `budget`/`free`/`gsdTiers` each agent instead takes the effective mapping for its
+routing tier from the profile table above.
 
 | Agent | GSD routing tier | Adaptive alias | Default OGMO tier | Phase type |
 |---|---|---|---|---|
@@ -373,6 +397,8 @@ warning; invalid values fail visibly.
 | `intervalHours` | integer | `4` | `1..168`. |
 | `payloadUrl` | string | `https://ogmo.dev/ogmo/select.json` | Must be `https://`. |
 | `gsd` | `"auto" \| "on" \| "off"` | `"auto"` | Enables the GSD add-on. |
+| `gsdProfile` | `"standard" \| "budget" \| "free"` | `"standard"` | GSD tier-mapping profile (see [Mapping rule](#mapping-rule)). `"standard"` is the historical default and is fully backwards compatible. |
+| `gsdTiers` | object | `{}` | Per-routing-tier OGMO tier overrides on top of `gsdProfile`. Keys are `heavy`/`standard`/`light`; values are `heavy`/`balanced`/`light`/`free`. |
 | `agents` | object | `{}` | Keys are agent ids, values are `heavy`/`balanced`/`light`/`free`. |
 
 Example:
@@ -509,7 +535,7 @@ Reasons:
 
 - Options only flow through the config entry. A file copied into `<config>/plugins` gets
   `ctx.options = {}` (probe), which would make `plan`, `workload`, `defaultTier`, `intervalHours`,
-  `payloadUrl`, `gsd` and `agents` unusable.
+  `payloadUrl`, `gsd`, `gsdProfile`, `gsdTiers` and `agents` unusable.
 - A package is versioned and upgradeable with `opencode plugin update` (the CLI has
   `plugin list/add/check/update/remove`), and it keeps the user's config small.
 - Local development uses a directory entry (`{"package": "./plugins/ogmo-opencode-plugin",
@@ -610,8 +636,10 @@ Vendor the real payload as `test/fixtures/select.json` byte-for-byte from
   `schema_version` 0/2, non-`opencode-go` model id, non-string model.
 - `fetchPayload` with a fake `fetch`: non-HTTPS URL, HTTPS → HTTP redirect, more than 3 redirects,
   HTTP error, oversized body (declared and streamed), timeout/abort, invalid JSON.
-- Mapping: heavy/standard/light defaults, per-agent overrides, unknown `gsd-*` → balanced,
-  `free` only by override.
+- Mapping: heavy/standard/light defaults under `standard`, `budget` (one tier down) and
+  `free` profiles, `gsdTiers` overlays, per-agent overrides, unknown `gsd-*` → the profile's
+  `standard` tier, `free` never picked under `standard` except via `gsdProfile`/`gsdTiers`/an
+  override.
 - Reconcile: desired map, unchanged map → no reload, changed map → one reload, agent not present
   → skipped.
 - Options: defaults, every enum, interval bounds, non-HTTPS URL, unknown keys, invalid values

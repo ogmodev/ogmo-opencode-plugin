@@ -148,6 +148,75 @@ test("computeDesired with gsd off touches no gsd agents, even via override", () 
   assert.equal(desired.agents.has("gsd-planner"), false);
 });
 
+test("computeDesired with gsdProfile budget shifts gsd agents but not tier profiles or default", () => {
+  const desired = computeDesired({
+    tiers: TIERS,
+    presentIds: ["gsd-planner", "gsd-executor", "gsd-codebase-mapper", "gsd-future-thing"],
+    gsdProfile: "budget",
+  });
+  // GSD agents shift one tier down: heavy -> balanced, standard -> light,
+  // light -> free, unknown -> light.
+  assert.equal(desired.agents.get("gsd-planner")?.model, TIERS.balanced);
+  assert.equal(desired.agents.get("gsd-executor")?.model, TIERS.light);
+  assert.equal(desired.agents.get("gsd-codebase-mapper")?.model, TIERS.free);
+  assert.equal(desired.agents.get("gsd-future-thing")?.model, TIERS.light);
+  // The four ogmo-* tier profiles are completely unaffected.
+  for (const profile of TIER_PROFILES) {
+    assert.equal(
+      desired.agents.get(profile.id)?.model,
+      TIERS[/** @type {keyof typeof TIERS} */ (profile.tier)],
+      profile.id,
+    );
+  }
+  assert.equal(desired.agents.get("ogmo-heavy")?.model, TIERS.heavy);
+  // The default model is completely unaffected.
+  assert.equal(desired.defaultModel, TIERS.balanced);
+});
+
+test("computeDesired with gsdTiers overrides gsd routing tiers but not tier profiles or default", () => {
+  const desired = computeDesired({
+    tiers: TIERS,
+    presentIds: ["gsd-planner", "gsd-executor", "gsd-codebase-mapper"],
+    gsdProfile: "standard",
+    gsdTiers: { heavy: "light", light: "free" },
+  });
+  assert.equal(desired.agents.get("gsd-planner")?.model, TIERS.light);
+  assert.equal(desired.agents.get("gsd-executor")?.model, TIERS.balanced);
+  assert.equal(desired.agents.get("gsd-codebase-mapper")?.model, TIERS.free);
+  assert.equal(desired.agents.get("ogmo-heavy")?.model, TIERS.heavy);
+  assert.equal(desired.agents.get("ogmo-balanced")?.model, TIERS.balanced);
+  assert.equal(desired.agents.get("ogmo-light")?.model, TIERS.light);
+  assert.equal(desired.agents.get("ogmo-free")?.model, TIERS.free);
+  assert.equal(desired.defaultModel, TIERS.balanced);
+});
+
+test("computeDesired with gsdProfile free maps all gsd agents to free but leaves tier profiles and default alone", () => {
+  const desired = computeDesired({
+    tiers: TIERS,
+    presentIds: ["gsd-planner", "gsd-executor"],
+    gsdProfile: "free",
+  });
+  assert.equal(desired.agents.get("gsd-planner")?.model, TIERS.free);
+  assert.equal(desired.agents.get("gsd-executor")?.model, TIERS.free);
+  assert.equal(desired.agents.get("ogmo-heavy")?.model, TIERS.heavy);
+  assert.equal(desired.defaultModel, TIERS.balanced);
+});
+
+test("computeDesired with gsd off ignores gsd agents even with gsdProfile budget", () => {
+  const desired = computeDesired({
+    tiers: TIERS,
+    presentIds: ["gsd-planner"],
+    gsdMode: "off",
+    gsdProfile: "budget",
+    gsdTiers: { heavy: "free" },
+    overrides: { "gsd-planner": "free" },
+  });
+  assert.equal(desired.agents.has("gsd-planner"), false);
+  // Tier profiles and the default still apply normally.
+  assert.equal(desired.agents.get("ogmo-heavy")?.model, TIERS.heavy);
+  assert.equal(desired.defaultModel, TIERS.balanced);
+});
+
 test("computeDesired reports unknown gsd agents via onUnknown", () => {
   /** @type {string[]} */
   const unknown = [];
