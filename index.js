@@ -10,7 +10,7 @@
 // Nothing outside that surface is used.
 
 import { LOG_PREFIX, PLUGIN_ID } from "./src/brand.js";
-import { isGsdAgentId } from "./src/mapping.js";
+import { isGsdAgentId, resolveGsdTierMap } from "./src/mapping.js";
 import { parseOptions } from "./src/options.js";
 import { fetchPayload, selectTiers } from "./src/payload.js";
 import {
@@ -125,6 +125,7 @@ export default {
       return async () => {};
     }
     const options = parsed.options;
+    const gsdTierMap = resolveGsdTierMap(options.gsdProfile, options.gsdTiers);
     if (!options.enabled) {
       log(`${LOG_PREFIX} disabled by options; no transforms registered`);
       return async () => {};
@@ -180,7 +181,7 @@ export default {
     const noteUnknownGsd = (agentId) => {
       if (unknownLogged.has(agentId)) return;
       unknownLogged.add(agentId);
-      log(`${LOG_PREFIX} unknown gsd agent ${agentId}; defaulting to balanced`);
+      log(`${LOG_PREFIX} unknown gsd agent ${agentId}; defaulting to ${gsdTierMap.standard}`);
     };
 
     const desiredDefaultModel = () =>
@@ -265,6 +266,8 @@ export default {
         tiers: currentTiers,
         presentIds,
         gsdMode: options.gsd,
+        gsdProfile: options.gsdProfile,
+        gsdTiers: options.gsdTiers,
         overrides: options.agents,
         defaultTier: options.defaultTier,
         onUnknown: noteUnknownGsd,
@@ -584,6 +587,8 @@ export default {
         tiers: currentTiers,
         presentIds: lastPresentIds,
         gsdMode: options.gsd,
+        gsdProfile: options.gsdProfile,
+        gsdTiers: options.gsdTiers,
         overrides: options.agents,
         defaultTier: options.defaultTier,
         onUnknown: noteUnknownGsd,

@@ -93,6 +93,8 @@ name instead:
 | `intervalHours` | integer `1..168` | `4` | Refresh interval. |
 | `payloadUrl` | string | `https://ogmo.dev/ogmo/select.json` | Must be `https://`. Redirects must stay HTTPS (max 3). |
 | `gsd` | `"auto" \| "on" \| "off"` | `"auto"` | GSD add-on: `auto` enables it when a `gsd-*` agent is present, `on` always applies it, `off` never touches `gsd-*` agents. |
+| `gsdProfile` | `"standard" \| "budget" \| "free"` | `"standard"` | GSD tier-mapping profile: how GSD routing tiers map to OGMO tiers (see the GSD add-on section). `"standard"` is the historical default and is fully backwards compatible. |
+| `gsdTiers` | object | `{}` | Per-routing-tier OGMO tier overrides on top of `gsdProfile`, e.g. `{ "heavy": "balanced" }`. Keys are `heavy`/`standard`/`light`; values are `heavy`/`balanced`/`light`/`free`. |
 | `agents` | object | `{}` | Per-agent tier overrides, e.g. `{ "gsd-doc-classifier": "free" }`. Values are `heavy`/`balanced`/`light`/`free`; merged last. |
 
 Unknown keys are ignored with a warning. Invalid values log one
@@ -133,18 +135,35 @@ the default at startup so the override is visible.
 ## GSD add-on
 
 Each of the 36 open-gsd agents carries a routing tier in the GSD model
-catalog; OGMO maps them as follows:
+catalog; OGMO maps them through a named GSD profile (`gsdProfile`, default
+`"standard"`):
 
-- GSD `heavy` → OGMO `heavy` (for example `gsd-planner`, `gsd-debugger`)
-- GSD `standard` → OGMO `balanced` (for example `gsd-executor`, `gsd-verifier`)
-- GSD `light` → OGMO `light` (for example `gsd-codebase-mapper`, `gsd-doc-verifier`)
+| Profile | GSD `heavy` | GSD `standard` | GSD `light` |
+|---|---|---|---|
+| `standard` (default) | OGMO `heavy` (for example `gsd-planner`, `gsd-debugger`) | OGMO `balanced` (for example `gsd-executor`, `gsd-verifier`) | OGMO `light` (for example `gsd-codebase-mapper`, `gsd-doc-verifier`) |
+| `budget` | OGMO `balanced` | OGMO `light` | OGMO `free` |
+| `free` | OGMO `free` | OGMO `free` | OGMO `free` |
 
-OGMO `free` is **opt-in only** and is never selected by the default rule:
-the optimizer's free tier is the zero-cost bucket (unbenchmarked, with
-different retention terms), so it is a reasonable explicit per-agent choice
-— `{ "agents": { "gsd-doc-classifier": "free" } }` — but not a safe
-automatic default. Unknown `gsd-*` agents (for example from a future
-open-gsd release) default to `balanced` with one log line naming the agent.
+`budget` maps every GSD agent one tier down from the standard mapping, so
+no GSD agent is placed on the `heavy` tier. `gsdTiers` customizes individual
+routing tiers on top of the chosen profile, for example
+`{ "gsdProfile": "budget", "gsdTiers": { "heavy": "heavy" } }` keeps the
+budget mapping for `standard`/`light` agents while restoring `heavy` for
+GSD `heavy` agents. Precedence is `gsdProfile` → `gsdTiers` → `agents`:
+per-agent `agents` overrides win last. `gsdProfile` and `gsdTiers` affect
+only the GSD mapping — `defaultTier` and the four `ogmo-*` tier profiles
+are completely unaffected.
+
+Under the default `standard` profile, OGMO `free` is **opt-in only** and is
+never selected by the default rule: the optimizer's free tier is the
+zero-cost bucket (unbenchmarked, with different retention terms), so it is
+a reasonable explicit per-agent choice — `{ "agents": { "gsd-doc-classifier": "free" } }` —
+but not a safe automatic default. Selecting `"budget"` or `"free"` (or a
+`gsdTiers` entry) is an explicit opt-in to `free` for the affected routing
+tiers. Unknown `gsd-*` agents (for example from a future open-gsd release)
+default via the profile's `standard` routing tier — `balanced` under
+`"standard"`, `light` under `"budget"`, `free` under `"free"` — with one
+log line naming the agent.
 
 Detection uses the agents OpenCode actually loaded in the current process:
 with `gsd: "auto"` the mapping applies when at least one `gsd-*` agent id

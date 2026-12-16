@@ -107,7 +107,9 @@ export function agentMatches(current, want) {
  * last. Overrides apply only to agents present in this pass (tier profiles
  * count as present because this plugin creates them); with `gsd: "off"`,
  * `gsd-*` agents are never touched, not even via an override.
- * @param {{ tiers: Record<string, string> | null, presentIds?: readonly string[], gsdMode?: string, overrides?: Record<string, string>, defaultTier?: string, onUnknown?: (agentId: string) => void }} input
+ * `gsdProfile`/`gsdTiers` affect only the GSD mapping; the `ogmo-*` tier
+ * profiles and `defaultModel` are completely unaffected by them.
+ * @param {{ tiers: Record<string, string> | null, presentIds?: readonly string[], gsdMode?: string, gsdProfile?: string, gsdTiers?: Record<string, string>, overrides?: Record<string, string>, defaultTier?: string, onUnknown?: (agentId: string) => void }} input
  * @returns {DesiredState}
  */
 export function computeDesired(input) {
@@ -133,12 +135,14 @@ export function computeDesired(input) {
     });
   }
 
-  const gsdTiers = computeGsdTiers(presentIds, {
+  const gsdAgentTiers = computeGsdTiers(presentIds, {
     mode: gsdMode,
+    profile: input.gsdProfile,
+    gsdTiers: input.gsdTiers,
     overrides,
     onUnknown: input.onUnknown,
   });
-  for (const [agentId, tier] of Object.entries(gsdTiers)) {
+  for (const [agentId, tier] of Object.entries(gsdAgentTiers)) {
     agents.set(agentId, { model: tiers[tier] });
   }
 

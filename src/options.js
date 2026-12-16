@@ -1,6 +1,7 @@
 // Plugin option parsing and validation. Hand-written; unknown keys warn, invalid
 // values are collected so the caller can log one line and register nothing.
 
+import { GSD_PROFILE_NAMES, GSD_ROUTING_TIERS } from "./mapping.js";
 import { PLANS, TIERS, WORKLOADS } from "./payload.js";
 
 /** @type {string} */
@@ -25,6 +26,8 @@ export const KNOWN_OPTION_KEYS = [
   "intervalHours",
   "payloadUrl",
   "gsd",
+  "gsdProfile",
+  "gsdTiers",
   "agents",
 ];
 
@@ -37,6 +40,8 @@ export const KNOWN_OPTION_KEYS = [
  * @property {number} intervalHours
  * @property {string} payloadUrl
  * @property {string} gsd
+ * @property {string} gsdProfile
+ * @property {Partial<Record<"heavy" | "standard" | "light", string>>} gsdTiers
  * @property {Record<string, string>} agents
  *
  * @typedef {{ options: PluginOptions, warnings: string[], errors: string[] } | { options: null, warnings: string[], errors: string[] }} ParseResult
@@ -82,6 +87,8 @@ export function parseOptions(raw) {
     intervalHours: DEFAULT_INTERVAL_HOURS,
     payloadUrl: DEFAULT_PAYLOAD_URL,
     gsd: "auto",
+    gsdProfile: "standard",
+    gsdTiers: {},
     agents: {},
   };
 
@@ -122,6 +129,35 @@ export function parseOptions(raw) {
       options.gsd = raw.gsd;
     } else {
       errors.push("gsd must be one of auto, on, off");
+    }
+  }
+  if (raw.gsdProfile !== undefined) {
+    if (typeof raw.gsdProfile === "string" && GSD_PROFILE_NAMES.includes(raw.gsdProfile)) {
+      options.gsdProfile = raw.gsdProfile;
+    } else {
+      errors.push(`gsdProfile must be one of ${GSD_PROFILE_NAMES.join(", ")}`);
+    }
+  }
+  if (raw.gsdTiers !== undefined) {
+    if (!isRecord(raw.gsdTiers)) {
+      errors.push(
+        "gsdTiers must be an object mapping GSD routing tiers (heavy, standard, light) to OGMO tiers",
+      );
+    } else {
+      /** @type {Record<string, string>} */
+      const gsdTiers = {};
+      for (const [routingTier, ogmoTier] of Object.entries(raw.gsdTiers)) {
+        if (!GSD_ROUTING_TIERS.includes(routingTier)) {
+          errors.push(
+            `gsdTiers.${routingTier} key must be one of ${GSD_ROUTING_TIERS.join(", ")}`,
+          );
+        } else if (typeof ogmoTier !== "string" || !TIERS.includes(ogmoTier)) {
+          errors.push(`gsdTiers.${routingTier} must be one of ${TIERS.join(", ")}`);
+        } else {
+          gsdTiers[routingTier] = ogmoTier;
+        }
+      }
+      options.gsdTiers = gsdTiers;
     }
   }
 
