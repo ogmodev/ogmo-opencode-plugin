@@ -112,3 +112,38 @@ test("the smoke script asserts refresh success and scopes idempotence to run 2",
     "smoke must not grep the data dir (which holds earlier runs' logs) for idempotence",
   );
 });
+
+test("README and DESIGN document the shared tier profile pool and per-surface overrides", () => {
+  assert.ok(
+    readme.includes("OpenCode and GSD share one profile pool"),
+    "README must describe the shared profile pool",
+  );
+  assert.ok(
+    readme.includes("`opencodeProfile` overrides OpenCode"),
+    "README must document the OpenCode-specific profile override",
+  );
+  assert.ok(
+    readme.includes("`gsdProfile` overrides GSD"),
+    "README must document the GSD-specific profile override",
+  );
+  assert.ok(
+    readme.includes("An omitted individual knob inherits `profile`"),
+    "README must say surfaces inherit profile unless overridden",
+  );
+  assert.ok(
+    design.includes("## Shared tier profiles"),
+    "DESIGN must document the shared tier profile pool",
+  );
+  assert.ok(
+    design.includes("OpenCode and the GSD add-on draw from one profile pool"),
+    "DESIGN must state that OpenCode and GSD share one profile pool",
+  );
+  assert.ok(
+    design.includes("An omitted individual knob inherits `profile`"),
+    "DESIGN must say surfaces inherit profile unless overridden",
+  );
+  assert.ok(
+    design.includes("`gsdTiers` and `agents` name final OGMO tiers, not roles"),
+    "DESIGN must say overrides name final tiers and are not remapped by profiles",
+  );
+});

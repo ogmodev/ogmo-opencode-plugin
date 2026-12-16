@@ -337,6 +337,94 @@ test("per-agent overrides apply (free only via override) and absent agents are s
   await cleanup();
 });
 
+test("profile budget applies the shared profile to OpenCode and GSD together", async () => {
+  const fake = createFakeCtx({
+    options: { profile: "budget" },
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+      { id: "gsd-executor", model: "stale/executor-old", mode: "subagent", description: "Executor" },
+      {
+        id: "gsd-codebase-mapper",
+        model: "stale/mapper-old",
+        mode: "subagent",
+        description: "Mapper",
+      },
+      { id: "gsd-future", model: "stale/future-old", mode: "subagent", description: "Future" },
+    ],
+  });
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - 1000 });
+  const { logs, deps } = baseDeps();
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  // OpenCode tier agents shift one tier down.
+  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-balanced");
+  assert.equal(fake.effectiveAgent("ogmo-balanced")?.model?.id, "a-light");
+  assert.equal(fake.effectiveAgent("ogmo-light")?.model?.id, "a-free");
+  assert.equal(fake.effectiveAgent("ogmo-free")?.model?.id, "a-free");
+  // The default tier (balanced) resolves through the profile to light.
+  assert.equal(fake.effectiveDefaultString(), TIERS_A.light);
+  // GSD inherits the same profile and shifts down identically.
+  assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "a-balanced");
+  assert.equal(fake.effectiveAgent("gsd-executor")?.model?.id, "a-light");
+  assert.equal(fake.effectiveAgent("gsd-codebase-mapper")?.model?.id, "a-free");
+  assert.equal(fake.effectiveAgent("gsd-future")?.model?.id, "a-light");
+  const unknownLines = logs.filter((line) => line.includes("unknown gsd agent gsd-future"));
+  assert.equal(unknownLines.length, 1, logs.join("\n"));
+  assert.ok(unknownLines[0].includes("defaulting to light"), unknownLines[0]);
+  assert.ok(
+    logs.some((line) => line.includes("default model set to") && line.includes("balanced -> light")),
+    logs.join("\n"),
+  );
+  for (const agentId of [
+    "ogmo-heavy",
+    "ogmo-balanced",
+    "ogmo-light",
+    "ogmo-free",
+    "gsd-planner",
+    "gsd-executor",
+    "gsd-codebase-mapper",
+    "gsd-future",
+  ]) {
+    assert.notEqual(fake.effectiveAgent(agentId)?.model?.id, "a-heavy", agentId);
+  }
+  await cleanup();
+});
+
+test("opencodeProfile and gsdProfile override profile independently", async () => {
+  const fake = createFakeCtx({
+    options: { profile: "budget", opencodeProfile: "standard", gsdProfile: "free" },
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+      { id: "gsd-executor", model: "stale/executor-old", mode: "subagent", description: "Executor" },
+      {
+        id: "gsd-codebase-mapper",
+        model: "stale/mapper-old",
+        mode: "subagent",
+        description: "Mapper",
+      },
+      { id: "gsd-future", model: "stale/future-old", mode: "subagent", description: "Future" },
+    ],
+  });
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - 1000 });
+  const { logs, deps } = baseDeps();
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  // OpenCode follows its explicit `standard` override.
+  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assert.equal(fake.effectiveAgent("ogmo-balanced")?.model?.id, "a-balanced");
+  assert.equal(fake.effectiveAgent("ogmo-light")?.model?.id, "a-light");
+  assert.equal(fake.effectiveAgent("ogmo-free")?.model?.id, "a-free");
+  assert.equal(fake.effectiveDefaultString(), TIERS_A.balanced);
+  // GSD follows its explicit `free` override.
+  for (const agentId of ["gsd-planner", "gsd-executor", "gsd-codebase-mapper", "gsd-future"]) {
+    assert.equal(fake.effectiveAgent(agentId)?.model?.id, "a-free", agentId);
+  }
+  const unknownLines = logs.filter((line) => line.includes("unknown gsd agent gsd-future"));
+  assert.equal(unknownLines.length, 1, logs.join("\n"));
+  assert.ok(unknownLines[0].includes("defaulting to free"), unknownLines[0]);
+  await cleanup();
+});
+
 test("gsdProfile budget maps gsd agents one tier down without touching ogmo profiles or the default", async () => {
   const fake = createFakeCtx({
     options: { gsdProfile: "budget" },

@@ -6,7 +6,7 @@
 // profiles) already matches.
 
 import { AGENT_PREFIX } from "./brand.js";
-import { computeGsdTiers, isGsdAgentId } from "./mapping.js";
+import { computeGsdTiers, isGsdAgentId, resolveProfileMap } from "./mapping.js";
 
 /**
  * @typedef {{ id: string, providerID: string }} ModelRef
@@ -104,22 +104,26 @@ export function agentMatches(current, want) {
 /**
  * Computes the desired agent map and default model for one pass.
  * Order: tier profiles, then the GSD mapping, then per-agent overrides merged
- * last. Overrides apply only to agents present in this pass (tier profiles
- * count as present because this plugin creates them); with `gsd: "off"`,
- * `gsd-*` agents are never touched, not even via an override.
- * `gsdProfile`/`gsdTiers` affect only the GSD mapping; the `ogmo-*` tier
- * profiles and `defaultModel` are completely unaffected by them.
- * @param {{ tiers: Record<string, string> | null, presentIds?: readonly string[], gsdMode?: string, gsdProfile?: string, gsdTiers?: Record<string, string>, overrides?: Record<string, string>, defaultTier?: string, onUnknown?: (agentId: string) => void }} input
+ * last. `profile` maps the four `ogmo-*` tier profiles and `defaultTier`
+ * through the shared profile pool; `gsdProfile`/`gsdTiers` select the GSD
+ * mapping from the same pool. Explicit `gsdTiers`/`agents` entries name final
+ * tiers and win last. Overrides apply only to agents present in this pass
+ * (tier profiles count as present because this plugin creates them); with
+ * `gsd: "off"`, `gsd-*` agents are never touched, not even via an override.
+ * @param {{ tiers: Record<string, string> | null, presentIds?: readonly string[], gsdMode?: string, profile?: string, gsdProfile?: string, gsdTiers?: Record<string, string>, overrides?: Record<string, string>, defaultTier?: string, onUnknown?: (agentId: string) => void }} input
  * @returns {DesiredState}
  */
 export function computeDesired(input) {
   /** @type {Map<string, DesiredAgent>} */
   const agents = new Map();
   const tiers = input.tiers;
+  const profileMap = resolveProfileMap(input.profile);
   const defaultTier = input.defaultTier ?? "balanced";
   /** @type {string | null} */
   const defaultModel =
-    tiers !== null && defaultTier !== "off" ? (tiers[defaultTier] ?? null) : null;
+    tiers !== null && defaultTier !== "off"
+      ? (tiers[profileMap[defaultTier] ?? defaultTier] ?? null)
+      : null;
   if (tiers === null) {
     return { agents, defaultModel };
   }
@@ -127,17 +131,18 @@ export function computeDesired(input) {
   const gsdMode = input.gsdMode ?? "auto";
   const overrides = input.overrides ?? {};
 
-  for (const profile of TIER_PROFILES) {
-    agents.set(profile.id, {
-      model: tiers[profile.tier],
+  for (const definition of TIER_PROFILES) {
+    const effectiveTier = profileMap[definition.tier] ?? definition.tier;
+    agents.set(definition.id, {
+      model: tiers[effectiveTier],
       mode: "primary",
-      description: profile.description,
+      description: definition.description,
     });
   }
 
   const gsdAgentTiers = computeGsdTiers(presentIds, {
     mode: gsdMode,
-    profile: input.gsdProfile,
+    profile: input.gsdProfile ?? input.profile,
     gsdTiers: input.gsdTiers,
     overrides,
     onUnknown: input.onUnknown,

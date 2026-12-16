@@ -7,14 +7,17 @@ import { test } from "node:test";
 import {
   GSD_AGENT_ROUTING_TIERS,
   GSD_AGENT_TIERS,
-  GSD_PROFILES,
-  GSD_PROFILE_NAMES,
+  GSD_ROUTING_ROLES,
   GSD_ROUTING_TIERS,
+  PROFILES,
+  PROFILE_NAMES,
+  PROFILE_ROLES,
   computeGsdTiers,
   gsdEnabled,
   isGsdAgentId,
   resolveAgentTier,
   resolveGsdTierMap,
+  resolveProfileMap,
 } from "../src/mapping.js";
 
 test("the bundled table covers exactly the 36 GSD agents", () => {
@@ -259,7 +262,7 @@ test("heavy/standard/light defaults map to heavy/balanced/light", () => {
   assert.equal(resolveAgentTier("gsd-doc-verifier"), "light");
 });
 
-test("free is never a default tier under the standard profile, only via gsdProfile, gsdTiers, or an override", () => {
+test("free is never a default tier under the standard profile, only via profile, gsdProfile, gsdTiers, or an override", () => {
   for (const [agentId, tier] of Object.entries(GSD_AGENT_TIERS)) {
     assert.notEqual(tier, "free", agentId);
   }
@@ -319,20 +322,37 @@ test("computeGsdTiers is empty when disabled or no gsd agents are present", () =
   assert.deepEqual(computeGsdTiers([], { mode: "auto" }), {});
 });
 
-test("GSD_ROUTING_TIERS, GSD_PROFILES, and GSD_PROFILE_NAMES have the expected shape", () => {
+test("GSD_ROUTING_TIERS, PROFILES, and PROFILE_NAMES have the expected shape", () => {
   assert.deepEqual([...GSD_ROUTING_TIERS], ["heavy", "standard", "light"]);
   assert.ok(Object.isFrozen(GSD_ROUTING_TIERS));
-  assert.deepEqual(GSD_PROFILES, {
-    standard: { heavy: "heavy", standard: "balanced", light: "light" },
-    budget: { heavy: "balanced", standard: "light", light: "free" },
-    free: { heavy: "free", standard: "free", light: "free" },
+  assert.deepEqual(GSD_ROUTING_ROLES, { heavy: "heavy", standard: "balanced", light: "light" });
+  assert.ok(Object.isFrozen(GSD_ROUTING_ROLES));
+  assert.deepEqual([...PROFILE_ROLES], ["heavy", "balanced", "light", "free"]);
+  assert.ok(Object.isFrozen(PROFILE_ROLES));
+  assert.deepEqual(PROFILES, {
+    standard: { heavy: "heavy", balanced: "balanced", light: "light", free: "free" },
+    budget: { heavy: "balanced", balanced: "light", light: "free", free: "free" },
+    free: { heavy: "free", balanced: "free", light: "free", free: "free" },
   });
-  assert.ok(Object.isFrozen(GSD_PROFILES));
-  assert.ok(Object.isFrozen(GSD_PROFILES.standard));
-  assert.ok(Object.isFrozen(GSD_PROFILES.budget));
-  assert.ok(Object.isFrozen(GSD_PROFILES.free));
-  assert.deepEqual([...GSD_PROFILE_NAMES], ["standard", "budget", "free"]);
-  assert.ok(Object.isFrozen(GSD_PROFILE_NAMES));
+  assert.ok(Object.isFrozen(PROFILES));
+  assert.ok(Object.isFrozen(PROFILES.standard));
+  assert.ok(Object.isFrozen(PROFILES.budget));
+  assert.ok(Object.isFrozen(PROFILES.free));
+  assert.deepEqual([...PROFILE_NAMES], ["standard", "budget", "free"]);
+  assert.ok(Object.isFrozen(PROFILE_NAMES));
+});
+
+test("resolveProfileMap resolves the shared pool and falls back to standard", () => {
+  assert.deepEqual(resolveProfileMap(), {
+    heavy: "heavy",
+    balanced: "balanced",
+    light: "light",
+    free: "free",
+  });
+  assert.equal(resolveProfileMap("standard"), PROFILES.standard);
+  assert.equal(resolveProfileMap("budget"), PROFILES.budget);
+  assert.equal(resolveProfileMap("free"), PROFILES.free);
+  assert.equal(resolveProfileMap("nope"), PROFILES.standard);
 });
 
 test("GSD_AGENT_ROUTING_TIERS covers exactly 36 agents: 9 heavy, 13 standard, 14 light", () => {
@@ -347,7 +367,11 @@ test("GSD_AGENT_ROUTING_TIERS covers exactly 36 agents: 9 heavy, 13 standard, 14
   assert.deepEqual(counts, { heavy: 9, standard: 13, light: 14 });
   // GSD_AGENT_TIERS is derived from the routing table under `standard`.
   for (const [agentId, routingTier] of Object.entries(GSD_AGENT_ROUTING_TIERS)) {
-    assert.equal(GSD_AGENT_TIERS[agentId], GSD_PROFILES.standard[routingTier], agentId);
+    assert.equal(
+      GSD_AGENT_TIERS[agentId],
+      PROFILES.standard[GSD_ROUTING_ROLES[routingTier]],
+      agentId,
+    );
   }
   assert.ok(Object.isFrozen(GSD_AGENT_ROUTING_TIERS));
   assert.ok(Object.isFrozen(GSD_AGENT_TIERS));
@@ -388,13 +412,17 @@ test("resolveGsdTierMap resolves profiles, falls back to standard, and overlays 
     resolveGsdTierMap("budget", { heavy: "heavy", standard: "heavy", light: "heavy" }),
     { heavy: "heavy", standard: "heavy", light: "heavy" },
   );
-  // Inherited keys are not overlaid (own keys only).
+  // Inherited and non-string keys are not overlaid (own strings only).
   const inherited = Object.create({ heavy: "free" });
   assert.deepEqual(resolveGsdTierMap("standard", inherited), {
     heavy: "heavy",
     standard: "balanced",
     light: "light",
   });
+  assert.deepEqual(
+    resolveGsdTierMap("standard", /** @type {any} */ ({ heavy: null, light: 3 })),
+    { heavy: "heavy", standard: "balanced", light: "light" },
+  );
 });
 
 test("resolveAgentTier honours an explicit tierMap", () => {
@@ -433,7 +461,7 @@ test("computeGsdTiers with the budget profile maps every routing tier one down",
   // Zero heavy assignments anywhere under budget.
   assert.ok(!Object.values(result).includes("heavy"));
   for (const [agentId, routingTier] of Object.entries(GSD_AGENT_ROUTING_TIERS)) {
-    const expected = GSD_PROFILES.budget[routingTier];
+    const expected = PROFILES.budget[GSD_ROUTING_ROLES[routingTier]];
     assert.equal(result[agentId], expected, agentId);
   }
   assert.equal(result["gsd-planner"], "balanced");

@@ -1,7 +1,7 @@
 // Plugin option parsing and validation. Hand-written; unknown keys warn, invalid
 // values are collected so the caller can log one line and register nothing.
 
-import { GSD_PROFILE_NAMES, GSD_ROUTING_TIERS } from "./mapping.js";
+import { PROFILE_NAMES, GSD_ROUTING_TIERS } from "./mapping.js";
 import { PLANS, TIERS, WORKLOADS } from "./payload.js";
 
 /** @type {string} */
@@ -25,6 +25,8 @@ export const KNOWN_OPTION_KEYS = [
   "defaultTier",
   "intervalHours",
   "payloadUrl",
+  "profile",
+  "opencodeProfile",
   "gsd",
   "gsdProfile",
   "gsdTiers",
@@ -39,6 +41,8 @@ export const KNOWN_OPTION_KEYS = [
  * @property {string} defaultTier
  * @property {number} intervalHours
  * @property {string} payloadUrl
+ * @property {string} profile
+ * @property {string} opencodeProfile
  * @property {string} gsd
  * @property {string} gsdProfile
  * @property {Partial<Record<"heavy" | "standard" | "light", string>>} gsdTiers
@@ -86,6 +90,8 @@ export function parseOptions(raw) {
     defaultTier: "balanced",
     intervalHours: DEFAULT_INTERVAL_HOURS,
     payloadUrl: DEFAULT_PAYLOAD_URL,
+    profile: "standard",
+    opencodeProfile: "standard",
     gsd: "auto",
     gsdProfile: "standard",
     gsdTiers: {},
@@ -131,12 +137,37 @@ export function parseOptions(raw) {
       errors.push("gsd must be one of auto, on, off");
     }
   }
+  if (raw.profile !== undefined) {
+    if (typeof raw.profile === "string" && PROFILE_NAMES.includes(raw.profile)) {
+      options.profile = raw.profile;
+    } else {
+      errors.push(`profile must be one of ${PROFILE_NAMES.join(", ")}`);
+    }
+  }
+  if (raw.opencodeProfile !== undefined) {
+    if (
+      typeof raw.opencodeProfile === "string" &&
+      PROFILE_NAMES.includes(raw.opencodeProfile)
+    ) {
+      options.opencodeProfile = raw.opencodeProfile;
+    } else {
+      errors.push(`opencodeProfile must be one of ${PROFILE_NAMES.join(", ")}`);
+    }
+  }
   if (raw.gsdProfile !== undefined) {
-    if (typeof raw.gsdProfile === "string" && GSD_PROFILE_NAMES.includes(raw.gsdProfile)) {
+    if (typeof raw.gsdProfile === "string" && PROFILE_NAMES.includes(raw.gsdProfile)) {
       options.gsdProfile = raw.gsdProfile;
     } else {
-      errors.push(`gsdProfile must be one of ${GSD_PROFILE_NAMES.join(", ")}`);
+      errors.push(`gsdProfile must be one of ${PROFILE_NAMES.join(", ")}`);
     }
+  }
+  // A single `profile` applies to both surfaces unless an individual
+  // `opencodeProfile` / `gsdProfile` override is explicitly specified.
+  if (raw.opencodeProfile === undefined) {
+    options.opencodeProfile = options.profile;
+  }
+  if (raw.gsdProfile === undefined) {
+    options.gsdProfile = options.profile;
   }
   if (raw.gsdTiers !== undefined) {
     if (!isRecord(raw.gsdTiers)) {

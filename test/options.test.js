@@ -13,6 +13,8 @@ test("parseOptions fills in every default for empty input", () => {
     defaultTier: "balanced",
     intervalHours: 4,
     payloadUrl: DEFAULT_PAYLOAD_URL,
+    profile: "standard",
+    opencodeProfile: "standard",
     gsd: "auto",
     gsdProfile: "standard",
     gsdTiers: {},
@@ -49,6 +51,11 @@ test("parseOptions accepts every enum value", () => {
   for (const gsd of ["auto", "on", "off"]) {
     assert.equal(parseOptions({ gsd }).options?.gsd, gsd);
   }
+  for (const profile of ["standard", "budget", "free"]) {
+    assert.equal(parseOptions({ profile }).options?.profile, profile);
+    assert.equal(parseOptions({ opencodeProfile: profile }).options?.opencodeProfile, profile);
+    assert.equal(parseOptions({ gsdProfile: profile }).options?.gsdProfile, profile);
+  }
 });
 
 test("parseOptions rejects unknown enum values", () => {
@@ -58,6 +65,8 @@ test("parseOptions rejects unknown enum values", () => {
     [{ workload: "slow" }, /workload/],
     [{ defaultTier: "medium" }, /defaultTier/],
     [{ gsd: "sometimes" }, /gsd/],
+    [{ profile: "cheap" }, /profile/],
+    [{ opencodeProfile: "cheap" }, /opencodeProfile/],
     [{ enabled: "yes" }, /enabled/],
   ];
   for (const [raw, pattern] of cases) {
@@ -119,6 +128,39 @@ test("parseOptions validates agents overrides", () => {
   }
 });
 
+test("parseOptions shares profile across surfaces unless overridden", () => {
+  const shared = parseOptions({ profile: "budget" });
+  assert.deepEqual(shared.errors, []);
+  assert.equal(shared.options?.profile, "budget");
+  assert.equal(shared.options?.opencodeProfile, "budget");
+  assert.equal(shared.options?.gsdProfile, "budget");
+
+  const opencodeOverride = parseOptions({ profile: "budget", opencodeProfile: "standard" });
+  assert.deepEqual(opencodeOverride.errors, []);
+  assert.equal(opencodeOverride.options?.profile, "budget");
+  assert.equal(opencodeOverride.options?.opencodeProfile, "standard");
+  assert.equal(opencodeOverride.options?.gsdProfile, "budget");
+
+  const gsdOverride = parseOptions({ profile: "budget", gsdProfile: "free" });
+  assert.deepEqual(gsdOverride.errors, []);
+  assert.equal(gsdOverride.options?.profile, "budget");
+  assert.equal(gsdOverride.options?.opencodeProfile, "budget");
+  assert.equal(gsdOverride.options?.gsdProfile, "free");
+
+  // An individual knob without `profile` leaves the other surface standard.
+  const onlyGsd = parseOptions({ gsdProfile: "budget" });
+  assert.deepEqual(onlyGsd.errors, []);
+  assert.equal(onlyGsd.options?.profile, "standard");
+  assert.equal(onlyGsd.options?.opencodeProfile, "standard");
+  assert.equal(onlyGsd.options?.gsdProfile, "budget");
+
+  const onlyOpencode = parseOptions({ opencodeProfile: "budget" });
+  assert.deepEqual(onlyOpencode.errors, []);
+  assert.equal(onlyOpencode.options?.profile, "standard");
+  assert.equal(onlyOpencode.options?.opencodeProfile, "budget");
+  assert.equal(onlyOpencode.options?.gsdProfile, "standard");
+});
+
 test("parseOptions accepts every gsdProfile value", () => {
   for (const gsdProfile of ["standard", "budget", "free"]) {
     const result = parseOptions({ gsdProfile });
@@ -127,7 +169,7 @@ test("parseOptions accepts every gsdProfile value", () => {
   }
 });
 
-test("parseOptions rejects invalid gsdProfile values", () => {
+test("parseOptions rejects invalid gsdProfile and opencodeProfile values", () => {
   for (const bad of ["cheap", "", 42, null, true]) {
     const result = parseOptions({ gsdProfile: bad });
     assert.equal(result.options, null, String(bad));
@@ -135,6 +177,21 @@ test("parseOptions rejects invalid gsdProfile values", () => {
       result.errors.join("; "),
       /gsdProfile must be one of standard, budget, free/,
     );
+
+    const opencode = parseOptions({ opencodeProfile: bad });
+    assert.equal(opencode.options, null, String(bad));
+    assert.match(
+      opencode.errors.join("; "),
+      /opencodeProfile must be one of standard, budget, free/,
+    );
+  }
+});
+
+test("parseOptions rejects invalid profile values", () => {
+  for (const bad of ["cheap", "", 42, null, true]) {
+    const result = parseOptions({ profile: bad });
+    assert.equal(result.options, null, String(bad));
+    assert.match(result.errors.join("; "), /profile must be one of standard, budget, free/);
   }
 });
 

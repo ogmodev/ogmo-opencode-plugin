@@ -15,13 +15,15 @@ models the [OGMO optimizer](https://github.com/ogmodev/ogmo) at
 `https://ogmo.dev/ogmo/select.json`. It does three things, in priority order:
 
 1. **Default model at startup.** Set OpenCode's default model to the optimizer pick for a
-   user-configurable tier (`heavy`, `balanced`, `light`, `free`; default `balanced`).
+   user-configurable tier role (`heavy`, `balanced`, `light`, `free`; default `balanced`),
+   resolved through the active OpenCode tier profile.
 2. **Native tier profiles.** Create or update four primary OpenCode agents,
-   `ogmo-heavy`, `ogmo-balanced`, `ogmo-light`, `ogmo-free`, each carrying that tier's optimizer
-   model and a short "when to use me" description, so a user can select a tier directly.
-3. **GSD add-on.** When open-gsd is present, set every `gsd-*` agent's model from the
-   agent-to-tier mapping in [GSD add-on](#gsd-add-on). This replaces stale baked models and
-   runtime fallbacks instead of editing the generated `gsd-*.md` files.
+   `ogmo-heavy`, `ogmo-balanced`, `ogmo-light`, `ogmo-free`, each carrying the optimizer model
+   for its tier role under the active OpenCode tier profile and a short "when to use me"
+   description, so a user can select a tier directly.
+3. **GSD add-on.** When open-gsd is present, set every `gsd-*` agent's model from the shared
+   profile pool and the agent-to-role mapping in [GSD add-on](#gsd-add-on). This replaces stale
+   baked models and runtime fallbacks instead of editing the generated `gsd-*.md` files.
 
 It refreshes on a schedule (default every 4 hours), is idempotent, and never fails silently:
 a failed refresh keeps the last good payload and logs a visible error.
@@ -208,9 +210,11 @@ const [providerID, ...rest] = modelId.split("/");
 editor.default.set(providerID, rest.join("/"));
 ```
 
-- `defaultTier` chooses which optimizer tier supplies the model. It defaults to `balanced` and
-  accepts `heavy`, `balanced`, `light`, `free` or `off`. With `off`, OGMO registers no model
-  transform.
+- `defaultTier` chooses which optimizer tier role supplies the model. It defaults to `balanced`
+  and accepts `heavy`, `balanced`, `light`, `free` or `off`. The role is resolved through the
+  active OpenCode profile (see [Shared tier profiles](#shared-tier-profiles)): under `budget`,
+  `balanced` resolves to `light`, and `heavy` resolves to `balanced`. With `off`, OGMO
+  registers no model transform.
 - The model id must be `opencode-go/<slug>` after validation; the provider prefix is taken
   from the payload, not hardcoded.
 - Idempotence: the refresh run compares the desired model with the recorded applied model and
@@ -244,7 +248,11 @@ agents created or updated through the phase-2 agent transform:
 | `ogmo-light` | light | `tiers.light` | primary | Mechanical or high-volume work: renames, formatting, boilerplate, quick lookups, first-pass triage. |
 | `ogmo-free` | free | `tiers.free` | primary | Throwaway or exploratory zero-cost work, and a fallback when subscription quota is exhausted. |
 
-The descriptions are the established wording for these four tiers.
+The descriptions are the established wording for these four tiers. The `Tier` column is an
+OGMO tier role, and the `Model` column shows the `standard` profile. Under any profile, the
+model is `tiers[profileMap[role]]` (see [Shared tier profiles](#shared-tier-profiles)): for
+example under `budget`, `ogmo-heavy` carries `tiers.balanced`, `ogmo-balanced` carries
+`tiers.light`, `ogmo-light` carries `tiers.free`, and `ogmo-free` carries `tiers.free`.
 
 **Mode: `primary`.** The `Agent` type allows `"subagent" | "primary" | "all"`
 (`@opencode-ai/sdk@1.14.50 dist/v2/gen/types.gen.d.ts:1234`). These are model profiles, not task
@@ -260,6 +268,29 @@ the update when all three already match.
 Setting `editor.default("ogmo-balanced")` (the default agent) is a possible UX improvement. The
 call is accepted, but 2.4.5's `debug agents` output did not expose the default agent, so its
 effect is unverified. It is listed as an open question and is not part of the verified design.
+
+## Shared tier profiles
+
+OpenCode and the GSD add-on draw from one profile pool. A profile maps each OGMO tier role
+(`heavy`, `balanced`, `light`, `free`) to the optimizer tier whose model is used:
+
+| Profile | `heavy` role | `balanced` role | `light` role | `free` role |
+|---|---|---|---|---|
+| `standard` (default) | `heavy` | `balanced` | `light` | `free` |
+| `budget` | `balanced` | `light` | `free` | `free` |
+| `free` | `free` | `free` | `free` | `free` |
+
+- **OpenCode** uses the four roles directly: the `ogmo-*` tier profiles represent `heavy`,
+  `balanced`, `light`, `free`, and `defaultTier` names one of those roles. Both resolve their
+  model through the active OpenCode profile.
+- **GSD** maps each agent's routing tier to a role first — GSD `heavy` → `heavy`, GSD
+  `standard` → `balanced`, GSD `light` → `light` — and then applies the effective GSD profile.
+- `profile` (default `standard`) selects the shared profile for both surfaces. `opencodeProfile`
+  overrides OpenCode only and `gsdProfile` overrides GSD only. An omitted individual knob
+  inherits `profile`. Setting only `gsdProfile` (the historical configuration) leaves
+  OpenCode on `standard` unless `profile` or `opencodeProfile` is set explicitly.
+- `gsdTiers` and `agents` name final OGMO tiers, not roles. They are applied after the profile
+  mapping and are never remapped by it; `agents` wins last.
 
 ## GSD add-on
 
@@ -286,31 +317,35 @@ OpenCode loaded in this process. The probe creates `gsd-probe.md` and asserts
 
 The GSD model catalog gives each of its 36 agents a routing tier and an adaptive alias
 (`model-catalog.json:4-8` `adaptiveTierMap`, `model-catalog.cjs:76-83`
-`MODEL_PROFILES`/`AGENT_DEFAULT_TIERS`):
+`MODEL_PROFILES`/`AGENT_DEFAULT_TIERS`). The routing tiers map to shared profile roles
+(see [Shared tier profiles](#shared-tier-profiles)):
 
-- GSD `heavy` (adaptive alias `opus`) → OGMO `heavy`
-- GSD `standard` (`sonnet`) → OGMO `balanced`
-- GSD `light` (`haiku`) → OGMO `light`
-- OGMO `free` is **opt-in only** under the default `standard` profile and is never selected by that default rule.
+- GSD `heavy` (adaptive alias `opus`) → OGMO role `heavy`
+- GSD `standard` (`sonnet`) → OGMO role `balanced`
+- GSD `light` (`haiku`) → OGMO role `light`
 
-That default mapping is the `standard` GSD profile. `gsdProfile` selects a
-named routing-tier → OGMO-tier map, and `gsdTiers` overrides individual
-routing tiers on top of it:
+Under the default `standard` profile those roles yield OGMO `heavy`, `balanced` and `light`.
+`gsdProfile` selects a profile from the shared pool for GSD, defaulting to `profile` (which
+itself defaults to `standard`); `gsdTiers` overrides individual routing tiers on top of it with
+final OGMO tiers:
 
-| Profile | GSD `heavy` | GSD `standard` | GSD `light` |
+| Effective GSD profile | GSD `heavy` | GSD `standard` | GSD `light` |
 |---|---|---|---|
 | `standard` (default) | `heavy` | `balanced` | `light` |
 | `budget` | `balanced` | `light` | `free` |
 | `free` | `free` | `free` | `free` |
 
 `budget` maps every GSD agent one tier down from the standard mapping, so
-no GSD agent is placed on the `heavy` tier under `budget`. Precedence is
-`gsdProfile` → `gsdTiers` → `agents`: `gsdTiers` entries overlay the chosen
-profile, and per-agent `agents` overrides win last. `gsdProfile` and
-`gsdTiers` affect only this GSD mapping; `defaultTier` and the four
-`ogmo-*` tier profiles are completely unaffected. Selecting `budget` or
-`free` (or a `gsdTiers` entry mapping to `free`) is an explicit opt-in to
-the `free` tier for the affected routing tiers.
+no GSD agent is placed on the `heavy` tier under the profile mapping; with
+`profile: "budget"` the four `ogmo-*` tier profiles and `defaultTier` shift
+through the same profile. GSD precedence is effective GSD profile
+(`gsdProfile` else `profile` else `standard`) → `gsdTiers` → `agents`:
+`gsdTiers` entries overlay the chosen profile with final tiers, and per-agent
+`agents` overrides win last. `gsdProfile` and `gsdTiers` affect only this GSD
+mapping; the OpenCode profile is selected by `profile` or `opencodeProfile`.
+Selecting `budget` or `free` via the profile knobs (or a `gsdTiers` entry
+mapping to `free`) for a surface is an explicit opt-in to the `free` tier for
+the affected roles/routing tiers on that surface.
 
 Why `free` is opt-in: the optimizer's `free` tier is the zero-cost bucket, not a quality tier. In
 the published payload its explanation has `aa_iq: null`, `aa_engineering: null`, `speed_tps:
@@ -323,7 +358,7 @@ do that by default and lets the user opt in per agent.
 
 Per-agent overrides are merged last: `agents: { "<agent-id>": "<tier>" }`. Keys may be any
 OpenCode agent id; GSD ids are the intended use. Unknown `gsd-*` agents (a future GSD agent not in
-the bundled table) default via the effective profile's `standard` routing tier — `balanced`
+the bundled table) default via the effective GSD profile's GSD `standard` role — `balanced`
 under `standard`, `light` under `budget`, `free` under `free` — and log one line naming the
 agent (for example `unknown gsd agent gsd-future; defaulting to light` under `budget`).
 
@@ -332,8 +367,8 @@ agent (for example `unknown gsd agent gsd-future; defaulting to light` under `bu
 Source: `@opengsd/gsd-core` `gsd-core/bin/shared/model-catalog.json` (`agents.*.routingTier`,
 `agents.*.phaseType`) and its `adaptiveTierMap`. This is every agent in `MODEL_PROFILES`.
 The "Default OGMO tier" column is the tier under the `standard` profile (the default);
-under `budget`/`free`/`gsdTiers` each agent instead takes the effective mapping for its
-routing tier from the profile table above.
+with another `profile`, `opencodeProfile`, `gsdProfile`, or `gsdTiers` each GSD agent instead
+takes the effective mapping for its routing tier from the tables above.
 
 | Agent | GSD routing tier | Adaptive alias | Default OGMO tier | Phase type |
 |---|---|---|---|---|
@@ -393,13 +428,15 @@ warning; invalid values fail visibly.
 | `enabled` | boolean | `true` | Must be boolean. When false, no transforms and no timer. |
 | `plan` | `"go" \| "go-plus" \| "go-teams"` | `"go"` | Must be one of the payload's plans. |
 | `workload` | `"general" \| "engineering" \| "fast"` | `"general"` | Must be one of the published profiles. |
-| `defaultTier` | `"heavy" \| "balanced" \| "light" \| "free" \| "off"` | `"balanced"` | Selects the default model. `"off"` leaves OpenCode's default model untouched. |
+| `defaultTier` | `"heavy" \| "balanced" \| "light" \| "free" \| "off"` | `"balanced"` | Selects the default model tier role, resolved through the active OpenCode profile. `"off"` leaves OpenCode's default model untouched. |
 | `intervalHours` | integer | `4` | `1..168`. |
 | `payloadUrl` | string | `https://ogmo.dev/ogmo/select.json` | Must be `https://`. |
+| `profile` | `"standard" \| "budget" \| "free"` | `"standard"` | Shared tier profile applied to both OpenCode and GSD unless overridden per surface (see [Shared tier profiles](#shared-tier-profiles)). |
+| `opencodeProfile` | `"standard" \| "budget" \| "free"` | value of `profile` | OpenCode-specific profile override for the `ogmo-*` tier profiles and `defaultTier`. |
 | `gsd` | `"auto" \| "on" \| "off"` | `"auto"` | Enables the GSD add-on. |
-| `gsdProfile` | `"standard" \| "budget" \| "free"` | `"standard"` | GSD tier-mapping profile (see [Mapping rule](#mapping-rule)). `"standard"` is the historical default and is fully backwards compatible. |
-| `gsdTiers` | object | `{}` | Per-routing-tier OGMO tier overrides on top of `gsdProfile`. Keys are `heavy`/`standard`/`light`; values are `heavy`/`balanced`/`light`/`free`. |
-| `agents` | object | `{}` | Keys are agent ids, values are `heavy`/`balanced`/`light`/`free`. |
+| `gsdProfile` | `"standard" \| "budget" \| "free"` | value of `profile` | GSD-specific profile override. Setting only `gsdProfile` (the historical configuration) leaves OpenCode on `standard` unless `profile` or `opencodeProfile` is set. |
+| `gsdTiers` | object | `{}` | Per-routing-tier final OGMO tier overrides on top of the effective GSD profile. Keys are `heavy`/`standard`/`light`; values are `heavy`/`balanced`/`light`/`free` (final tiers, not profile roles). |
+| `agents` | object | `{}` | Keys are agent ids, values are `heavy`/`balanced`/`light`/`free` (final tiers); merged last. |
 
 Example:
 
@@ -535,7 +572,8 @@ Reasons:
 
 - Options only flow through the config entry. A file copied into `<config>/plugins` gets
   `ctx.options = {}` (probe), which would make `plan`, `workload`, `defaultTier`, `intervalHours`,
-  `payloadUrl`, `gsd`, `gsdProfile`, `gsdTiers` and `agents` unusable.
+  `payloadUrl`, `profile`, `opencodeProfile`, `gsd`, `gsdProfile`, `gsdTiers` and `agents`
+  unusable.
 - A package is versioned and upgradeable with `opencode plugin update` (the CLI has
   `plugin list/add/check/update/remove`), and it keeps the user's config small.
 - Local development uses a directory entry (`{"package": "./plugins/ogmo-opencode-plugin",
@@ -636,10 +674,12 @@ Vendor the real payload as `test/fixtures/select.json` byte-for-byte from
   `schema_version` 0/2, non-`opencode-go` model id, non-string model.
 - `fetchPayload` with a fake `fetch`: non-HTTPS URL, HTTPS → HTTP redirect, more than 3 redirects,
   HTTP error, oversized body (declared and streamed), timeout/abort, invalid JSON.
-- Mapping: heavy/standard/light defaults under `standard`, `budget` (one tier down) and
-  `free` profiles, `gsdTiers` overlays, per-agent overrides, unknown `gsd-*` → the profile's
-  `standard` tier, `free` never picked under `standard` except via `gsdProfile`/`gsdTiers`/an
-  override.
+- Mapping: shared `PROFILES` pool (`standard` identity, `budget` one tier down, `free` all
+  `free`), OpenCode tier roles and `defaultTier` resolved through `profile`/`opencodeProfile`,
+  GSD heavy/standard/light roles through `gsdProfile` (inheriting `profile` when omitted),
+  `gsdTiers` final-tier overlays, per-agent overrides, unknown `gsd-*` → the effective GSD
+  profile's GSD `standard` role, `free` never picked under `standard` except via an explicit
+  profile, `gsdTiers`, or an override.
 - Reconcile: desired map, unchanged map → no reload, changed map → one reload, agent not present
   → skipped.
 - Options: defaults, every enum, interval bounds, non-HTTPS URL, unknown keys, invalid values

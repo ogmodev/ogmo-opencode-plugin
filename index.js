@@ -10,7 +10,7 @@
 // Nothing outside that surface is used.
 
 import { LOG_PREFIX, PLUGIN_ID } from "./src/brand.js";
-import { isGsdAgentId, resolveGsdTierMap } from "./src/mapping.js";
+import { isGsdAgentId, resolveGsdTierMap, resolveProfileMap } from "./src/mapping.js";
 import { parseOptions } from "./src/options.js";
 import { fetchPayload, selectTiers } from "./src/payload.js";
 import {
@@ -125,6 +125,7 @@ export default {
       return async () => {};
     }
     const options = parsed.options;
+    const profileMap = resolveProfileMap(options.opencodeProfile);
     const gsdTierMap = resolveGsdTierMap(options.gsdProfile, options.gsdTiers);
     if (!options.enabled) {
       log(`${LOG_PREFIX} disabled by options; no transforms registered`);
@@ -184,10 +185,17 @@ export default {
       log(`${LOG_PREFIX} unknown gsd agent ${agentId}; defaulting to ${gsdTierMap.standard}`);
     };
 
-    const desiredDefaultModel = () =>
-      currentTiers !== null && options.defaultTier !== "off"
-        ? (currentTiers[options.defaultTier] ?? null)
-        : null;
+    /** @param {string} tier @returns {string | null} */
+    const effectiveTier = (tier) => {
+      if (tier === "off") return null;
+      return profileMap[tier] ?? tier;
+    };
+
+    const desiredDefaultModel = () => {
+      const tier = effectiveTier(options.defaultTier);
+      if (currentTiers === null || tier === null) return null;
+      return currentTiers[tier] ?? null;
+    };
 
     // Cache load happens before registration so the first phase-2 pass can
     // apply it (verified ordering on 2.4.5 with loading first).
@@ -215,17 +223,20 @@ export default {
           const selection = selectTiers(loaded.payload, options.plan, options.workload);
           currentTiers = selection.tiers;
           currentGeneratedAt = selection.generatedAt;
+          const defaultTierKey = effectiveTier(options.defaultTier);
           // A stored applied state that already matches this payload's tier
           // profiles and default was verified by the process that saved it.
           if (
             metaMemory?.sha256 !== null &&
             metaMemory?.sha256 !== undefined &&
             TIER_PROFILES.every(
-              (profile) => appliedMemory.agents[profile.id] === currentTiers?.[profile.tier],
+              (agentProfile) =>
+                appliedMemory.agents[agentProfile.id] ===
+                currentTiers?.[profileMap[agentProfile.tier] ?? agentProfile.tier],
             ) &&
-            (options.defaultTier === "off"
+            (defaultTierKey === null
               ? appliedMemory.defaultModel === null
-              : appliedMemory.defaultModel === currentTiers[options.defaultTier])
+              : appliedMemory.defaultModel === (currentTiers?.[defaultTierKey] ?? null))
           ) {
             appliedHash = metaMemory.sha256;
           }
@@ -266,6 +277,7 @@ export default {
         tiers: currentTiers,
         presentIds,
         gsdMode: options.gsd,
+        profile: options.opencodeProfile,
         gsdProfile: options.gsdProfile,
         gsdTiers: options.gsdTiers,
         overrides: options.agents,
@@ -299,9 +311,12 @@ export default {
               lastDesiredDefault = defaultModel;
               if (!loggedDefaults.has(defaultModel)) {
                 loggedDefaults.add(defaultModel);
-                log(
-                  `${LOG_PREFIX} default model set to ${defaultModel} (tier ${options.defaultTier})`,
-                );
+                const mappedDefaultTier = effectiveTier(options.defaultTier);
+                const tierNote =
+                  mappedDefaultTier !== null && mappedDefaultTier !== options.defaultTier
+                    ? `tier ${options.defaultTier} -> ${mappedDefaultTier}`
+                    : `tier ${options.defaultTier}`;
+                log(`${LOG_PREFIX} default model set to ${defaultModel} (${tierNote})`);
               }
             });
             registrations.push(registration);
@@ -587,6 +602,7 @@ export default {
         tiers: currentTiers,
         presentIds: lastPresentIds,
         gsdMode: options.gsd,
+        profile: options.opencodeProfile,
         gsdProfile: options.gsdProfile,
         gsdTiers: options.gsdTiers,
         overrides: options.agents,
