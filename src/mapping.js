@@ -1,13 +1,18 @@
-// GSD add-on: the bundled 36-agent table and tier mapping.
+// Tier profiles shared by OpenCode and the GSD add-on.
 //
-// Each GSD agent carries a routing tier (`heavy`, `standard`, or `light`).
-// A GSD profile maps routing tiers to OGMO tiers: `standard` maps
-// heavy -> heavy, standard -> balanced, light -> light (the historical
-// default); `budget` maps every routing tier one down (heavy -> balanced,
-// standard -> light, light -> free); `free` maps everything to `free`.
-// `gsdTiers` overrides individual routing tiers on top of a profile, and
-// per-agent overrides (`agents`) win last. Unknown `gsd-*` agents default
-// via the profile's `standard` routing tier.
+// A profile maps an OGMO tier role (`heavy`, `balanced`, `light`, `free`)
+// to the tier whose optimizer model is used: `standard` is the identity,
+// `budget` shifts every role one tier down (heavy -> balanced,
+// balanced -> light, light -> free, free -> free), and `free` maps every
+// role to `free`. OpenCode's tier agents/default and the GSD mapping draw
+// from this one pool; each surface can select a different profile.
+//
+// Each GSD agent carries a routing tier (`heavy`, `standard`, or `light`)
+// which resolves to an OGMO role first (heavy -> heavy, standard ->
+// balanced, light -> light) and then through the selected profile.
+// `gsdTiers` overrides individual routing tiers with a final OGMO tier on
+// top of the profile, and per-agent overrides (`agents`) win last. Unknown
+// `gsd-*` agents default via the profile's `standard` routing role.
 
 /**
  * The three GSD routing tiers.
@@ -16,19 +21,35 @@
 export const GSD_ROUTING_TIERS = Object.freeze(["heavy", "standard", "light"]);
 
 /**
- * Named GSD profiles: GSD routing tier -> OGMO tier.
+ * GSD routing tier -> OGMO tier role before the profile is applied.
+ * @type {Readonly<Record<string, string>>}
+ */
+export const GSD_ROUTING_ROLES = Object.freeze({
+  heavy: "heavy",
+  standard: "balanced",
+  light: "light",
+});
+
+/**
+ * The four OGMO tier roles a profile maps to a tier.
+ * @type {readonly string[]}
+ */
+export const PROFILE_ROLES = Object.freeze(["heavy", "balanced", "light", "free"]);
+
+/**
+ * Named tier profiles shared by OpenCode and GSD: tier role -> OGMO tier.
  * @type {Readonly<Record<string, Readonly<Record<string, string>>>>}
  */
-export const GSD_PROFILES = Object.freeze({
-  standard: Object.freeze({ heavy: "heavy", standard: "balanced", light: "light" }),
-  budget: Object.freeze({ heavy: "balanced", standard: "light", light: "free" }),
-  free: Object.freeze({ heavy: "free", standard: "free", light: "free" }),
+export const PROFILES = Object.freeze({
+  standard: Object.freeze({ heavy: "heavy", balanced: "balanced", light: "light", free: "free" }),
+  budget: Object.freeze({ heavy: "balanced", balanced: "light", light: "free", free: "free" }),
+  free: Object.freeze({ heavy: "free", balanced: "free", light: "free", free: "free" }),
 });
 
 /**
  * @type {readonly string[]}
  */
-export const GSD_PROFILE_NAMES = Object.freeze(Object.keys(GSD_PROFILES));
+export const PROFILE_NAMES = Object.freeze(Object.keys(PROFILES));
 
 /**
  * Agent id -> GSD routing tier for every agent in the GSD model catalog.
@@ -85,41 +106,57 @@ export const GSD_AGENT_TIERS = Object.freeze(
   Object.fromEntries(
     Object.entries(GSD_AGENT_ROUTING_TIERS).map(([agentId, routingTier]) => [
       agentId,
-      GSD_PROFILES.standard[routingTier],
+      PROFILES.standard[GSD_ROUTING_ROLES[routingTier]],
     ]),
   ),
 );
 
 /**
- * Resolves the effective routing-tier -> OGMO-tier map for a profile plus
- * optional per-routing-tier overrides. An unknown profile name falls back
- * to `standard`. Only own `heavy`/`standard`/`light` keys of `gsdTiers`
- * are overlaid, and only when defined.
+ * Resolves a named profile to its tier-role -> OGMO-tier map. An unknown
+ * profile name falls back to `standard`.
+ * @param {string} [profile]
+ * @returns {Readonly<Record<string, string>>}
+ */
+export function resolveProfileMap(profile = "standard") {
+  return Object.prototype.hasOwnProperty.call(PROFILES, profile)
+    ? PROFILES[profile]
+    : PROFILES.standard;
+}
+
+/**
+ * Resolves the effective GSD routing-tier -> OGMO-tier map for a profile
+ * plus optional per-routing-tier overrides. An unknown profile name falls
+ * back to `standard`. Only own `heavy`/`standard`/`light` keys of
+ * `gsdTiers` with string values are overlaid.
  * @param {string} [profile]
  * @param {Record<string, string>} [gsdTiers]
  * @returns {{ heavy: string, standard: string, light: string }}
  */
 export function resolveGsdTierMap(profile = "standard", gsdTiers = {}) {
-  const base = Object.prototype.hasOwnProperty.call(GSD_PROFILES, profile)
-    ? GSD_PROFILES[profile]
-    : GSD_PROFILES.standard;
+  const base = resolveProfileMap(profile);
   /** @type {{ heavy: string, standard: string, light: string }} */
   const result = {
-    heavy: base.heavy ?? "heavy",
-    standard: base.standard ?? "balanced",
-    light: base.light ?? "light",
+    heavy: base[GSD_ROUTING_ROLES.heavy],
+    standard: base[GSD_ROUTING_ROLES.standard],
+    light: base[GSD_ROUTING_ROLES.light],
   };
   const overlay = gsdTiers ?? {};
-  if (Object.prototype.hasOwnProperty.call(overlay, "heavy") && overlay.heavy !== undefined) {
+  if (
+    Object.prototype.hasOwnProperty.call(overlay, "heavy") &&
+    typeof overlay.heavy === "string"
+  ) {
     result.heavy = overlay.heavy;
   }
   if (
     Object.prototype.hasOwnProperty.call(overlay, "standard") &&
-    overlay.standard !== undefined
+    typeof overlay.standard === "string"
   ) {
     result.standard = overlay.standard;
   }
-  if (Object.prototype.hasOwnProperty.call(overlay, "light") && overlay.light !== undefined) {
+  if (
+    Object.prototype.hasOwnProperty.call(overlay, "light") &&
+    typeof overlay.light === "string"
+  ) {
     result.light = overlay.light;
   }
   return result;
@@ -154,7 +191,11 @@ export function gsdEnabled(mode, presentIds) {
  * @param {Readonly<Record<string, string>>} [tierMap]
  * @returns {string | null}
  */
-export function resolveAgentTier(agentId, overrides = {}, tierMap = GSD_PROFILES.standard) {
+export function resolveAgentTier(
+  agentId,
+  overrides = {},
+  tierMap = resolveGsdTierMap("standard"),
+) {
   if (Object.prototype.hasOwnProperty.call(overrides, agentId)) {
     return overrides[agentId];
   }
