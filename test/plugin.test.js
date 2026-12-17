@@ -101,7 +101,7 @@ async function flush(times = 6) {
 /**
  * Seeds ctx.storage with a cached payload/meta/applied triple.
  * @param {any} fake
- * @param {{ payload: any, fetchedAtMs: number, applied?: any, sha256?: string }} seed
+ * @param {{ payload: any, fetchedAtMs: number, applied?: any, sha256?: string, meta?: Record<string, unknown> }} seed
  */
 async function seedCache(fake, seed) {
   const keys = stateKeys(fake.ctx.location.directory);
@@ -110,6 +110,7 @@ async function seedCache(fake, seed) {
     generatedAt: GENERATED_AT,
     sha256: seed.sha256 ?? hashPayload(seed.payload),
     lastError: null,
+    ...seed.meta,
   };
   await fake.ctx.storage.set(keys.payload, seed.payload);
   await fake.ctx.storage.set(keys.meta, meta);
@@ -164,6 +165,7 @@ function baseDeps(over = {}) {
     },
   };
 }
+
 
 test("setup registers nothing and logs one error when the v2 API is missing", async () => {
   const fake = createFakeCtx();
@@ -245,9 +247,11 @@ test("fresh cache is served without fetching and the timer waits the remainder",
   await flush();
   assert.equal(fetchCalls, 0);
   assert.ok(logs.some((line) => line.includes("serving from cache")));
-  assert.equal(timers.timers.length, 1);
+  assert.equal(timers.timers.length, 2);
   assert.equal(timers.timers[0].ms, FOUR_HOURS_MS - 5000);
   assert.equal(timers.timers[0].unrefCalled, true);
+  // The one-shot startup verification is scheduled on the same timer seam.
+  assert.equal(timers.timers[1].ms, 150);
 
   await fake.settle();
   // build/plan (standard profile, balanced default tier) carry the balanced
@@ -269,6 +273,120 @@ test("fresh cache is served without fetching and the timer waits the remainder",
   await cleanup();
   assert.ok(timers.cleared.includes(timers.timers[0].handle));
   assert.ok(fake.records.disposeCalls.length >= 2);
+});
+
+test("cleanup awaits an in-flight startup verification", async () => {
+  const timers = fakeTimers();
+  const gate = deferred();
+  const fake = createFakeCtx();
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - 1000 });
+  const { deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: async () => {
+      throw new Error("must not fetch");
+    },
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+
+  const originalAgentGet = fake.ctx.agent.get;
+  let firstGet = true;
+  fake.ctx.agent.get = async (/** @type {any} */ input) => {
+    if (firstGet) {
+      firstGet = false;
+      await gate.promise;
+    }
+    return originalAgentGet(input);
+  };
+
+  const startupVerify = timers.timers.find((entry) => entry.ms === 150);
+  assert.ok(startupVerify, "startup verification is scheduled");
+  startupVerify.cb();
+  await flush(2);
+
+  let cleaned = false;
+  const cleanupPromise = cleanup().then(() => {
+    cleaned = true;
+  });
+  await flush(2);
+  assert.equal(cleaned, false, "cleanup must wait for the startup verification");
+
+  gate.resolve(undefined);
+  await cleanupPromise;
+  assert.equal(cleaned, true);
+});
+
+test("startup verification is skipped when a refresh already verified the hash", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx();
+  const payloadA = makePayload(TIERS_A);
+  await seedCache(fake, { payload: payloadA, fetchedAtMs: NOW - 1000 });
+  const { deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: fetchReturning(payloadA),
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+
+  let agentGetCalls = 0;
+  const originalAgentGet = fake.ctx.agent.get;
+  fake.ctx.agent.get = async (/** @type {any} */ input) => {
+    agentGetCalls += 1;
+    return originalAgentGet(input);
+  };
+
+  // An unchanged refresh verifies payload A and records it as verified.
+  timers.timers[0].cb();
+  await flush(10);
+  const callsAfterRefresh = agentGetCalls;
+  assert.ok(callsAfterRefresh > 0);
+
+  // The 150ms startup verification for the same hash is now skipped.
+  const startupVerify = timers.timers.find((entry) => entry.ms === 150);
+  assert.ok(startupVerify, "startup verification is scheduled");
+  startupVerify.cb();
+  await flush(10);
+  assert.equal(agentGetCalls, callsAfterRefresh);
+  await cleanup();
+});
+
+test("a cached payload from a different URL is refetched while its tiers are served", async () => {
+  const fake = createFakeCtx();
+  const payloadA = makePayload(TIERS_A);
+  await seedCache(fake, {
+    payload: payloadA,
+    fetchedAtMs: NOW - 1000,
+    meta: { payloadUrl: "https://old.example/select.json" },
+  });
+  let fetchCalls = 0;
+  const { logs, deps } = baseDeps({
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      return fetchReturning(payloadA)();
+    },
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await flush(10);
+  // The cache is fresh, but its payload came from another URL.
+  assert.equal(fetchCalls, 1);
+  assert.ok(
+    logs.some(
+      (line) =>
+        line.includes("cached payload came from https://old.example/select.json") &&
+        line.includes("refetching from https://ogmo.dev/ogmo/select.json"),
+    ),
+    logs.join("\n"),
+  );
+  await fake.settle();
+  assertBuildPlan(fake, "a-balanced");
+  const stored = await loadState(fake.ctx.storage, fake.ctx.location.directory);
+  assert.equal(
+    /** @type {any} */ (stored.meta)?.payloadUrl,
+    "https://ogmo.dev/ogmo/select.json",
+  );
+  await cleanup();
 });
 
 test("phase 1 sees only built-ins; phase 2 sees loaded agents (two-phase ordering)", async () => {
@@ -327,6 +445,40 @@ test("defaultTier off registers no model transform and leaves the default and bu
   assert.equal(fake.effectiveAgent("plan")?.model?.id, "plan-old");
   assert.equal(fake.effectiveAgent("plan")?.model?.providerID, "stale");
   assertNoOgmoTierAgents(fake);
+  await cleanup();
+});
+
+test("defaultTier off with no gsd agents still takes the unchanged fast path", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx({ options: { defaultTier: "off", gsd: "off" } });
+  await seedCache(fake, {
+    payload: makePayload(TIERS_A),
+    fetchedAtMs: NOW - FOUR_HOURS_MS - 1000,
+  });
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: fetchReturning(makePayload(TIERS_A)),
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  await flush(10);
+
+  assert.ok(logs.some((line) => line.includes("payload unchanged")), logs.join("\n"));
+  assert.equal(fake.records.reloadCounts.model, 0);
+  assert.equal(fake.records.reloadCounts.agent, 0);
+  assert.equal(fake.effectiveAgent("build")?.model, undefined);
+
+  // A second identical cycle stays on the fast path too.
+  timers.timers[timers.timers.length - 1].cb();
+  await flush(10);
+  assert.equal(
+    logs.filter((line) => line.includes("payload unchanged")).length,
+    2,
+    logs.join("\n"),
+  );
+  assert.equal(fake.records.reloadCounts.model, 0);
+  assert.equal(fake.records.reloadCounts.agent, 0);
   await cleanup();
 });
 
@@ -660,6 +812,194 @@ test("stale cache with an unchanged payload performs no reloads", async () => {
   await cleanup();
 });
 
+test("a tiers-equal payload with a different raw hash takes the unchanged fast path", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx();
+  const payloadA = makePayload(TIERS_A);
+  const payloadTiersEqual = makePayload(TIERS_A, GENERATED_AT_B);
+  await seedCache(fake, { payload: payloadA, fetchedAtMs: NOW - 1000 });
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: fetchReturning(payloadTiersEqual),
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+
+  timers.timers[0].cb();
+  await flush(10);
+  assert.equal(fake.records.reloadCounts.agent, 0);
+  assert.equal(fake.records.reloadCounts.model, 0);
+  assert.ok(logs.some((line) => line.includes("payload unchanged")), logs.join("\n"));
+  assert.ok(!logs.some((line) => line.includes("refreshed plan=")), logs.join("\n"));
+  const stored = await loadState(fake.ctx.storage, fake.ctx.location.directory);
+  assert.equal(/** @type {any} */ (stored.meta)?.sha256, hashPayload(payloadTiersEqual));
+  // The newly fetched payload is persisted alongside the new meta hash.
+  assert.equal(
+    /** @type {any} */ (stored.payload)?.plans?.go?.generated_at,
+    GENERATED_AT_B,
+  );
+  await cleanup();
+});
+
+test("an unchanged payload probes live state and reloads when an agent drifted", async () => {
+  const timers = fakeTimers();
+  const payloadA = makePayload(TIERS_A);
+  const fake = createFakeCtx({
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+    ],
+  });
+  await seedCache(fake, { payload: payloadA, fetchedAtMs: NOW - 1000 });
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: fetchReturning(payloadA),
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+
+  // One unchanged refresh probes the live state and marks the payload applied.
+  timers.timers[0].cb();
+  await flush();
+  assert.ok(logs.some((line) => line.includes("payload unchanged")), logs.join("\n"));
+  assert.equal(fake.records.reloadCounts.agent, 0);
+
+  // Post-apply drift: the planner now reads back a different model.
+  const originalAgentGet = fake.ctx.agent.get;
+  fake.ctx.agent.get = async (/** @type {any} */ input) => {
+    const result = await originalAgentGet(input);
+    return input.agentID === "gsd-planner"
+      ? { data: { ...result.data, model: { id: "drifted", providerID: "evil" } } }
+      : result;
+  };
+
+  // The next refresh with the same payload must not take the fast path: it
+  // reloads the agent domain and the post-reload verification warns.
+  const timerEntry = timers.timers[timers.timers.length - 1];
+  assert.ok(timerEntry, "a follow-up timer is armed after the first refresh");
+  timerEntry.cb();
+  await flush();
+  assert.equal(fake.records.reloadCounts.agent, 1);
+  const warnings = logs.filter((line) => line.includes("did not end on the desired model"));
+  assert.equal(warnings.length, 1, logs.join("\n"));
+  assert.match(warnings[0], /gsd-planner/);
+  await cleanup();
+});
+
+test("a failed unchanged-cycle probe does not repeat as the baseline probe", async () => {
+  const timers = fakeTimers();
+  const payloadA = makePayload(TIERS_A);
+  const fake = createFakeCtx({
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+    ],
+  });
+  await seedCache(fake, { payload: payloadA, fetchedAtMs: NOW - 1000 });
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: fetchReturning(payloadA),
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+
+  // One unchanged refresh confirms and marks the payload applied.
+  timers.timers[0].cb();
+  await flush();
+  assert.ok(logs.some((line) => line.includes("payload unchanged")), logs.join("\n"));
+
+  // Post-apply drift for one agent, counting end-state reads.
+  let agentGetCalls = 0;
+  const originalAgentGet = fake.ctx.agent.get;
+  fake.ctx.agent.get = async (/** @type {any} */ input) => {
+    agentGetCalls += 1;
+    const result = await originalAgentGet(input);
+    return input.agentID === "gsd-planner"
+      ? { data: { ...result.data, model: { id: "drifted", providerID: "evil" } } }
+      : result;
+  };
+
+  const timerEntry = timers.timers[timers.timers.length - 1];
+  timerEntry.cb();
+  await flush(10);
+  // 3 desired agents (build, plan, gsd-planner) x (unchanged probe + post-
+  // reload verify); the baseline probe is deduped because the unchanged
+  // probe already verified the same stored payload.
+  assert.equal(agentGetCalls, 6);
+  assert.equal(fake.records.reloadCounts.agent, 1);
+  const warnings = logs.filter((line) => line.includes("did not end on the desired model"));
+  assert.equal(warnings.length, 1, logs.join("\n"));
+  assert.match(warnings[0], /gsd-planner/);
+  await cleanup();
+});
+
+test("a refresh uses a fresh agent list for its desired map", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx({
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+    ],
+  });
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - 1000 });
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: fetchReturning(makePayload(TIERS_B, GENERATED_AT_B)),
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+
+  const originalList = fake.ctx.agent.list;
+  let listCalls = 0;
+  fake.ctx.agent.list = async () => {
+    listCalls += 1;
+    const result = await originalList();
+    return {
+      data: [...result.data, { id: "gsd-late", mode: "subagent", description: "Late" }],
+    };
+  };
+
+  timers.timers[0].cb();
+  await flush(10);
+  assert.ok(listCalls >= 1);
+  assert.ok(logs.some((line) => line.includes("agentsChanged=4")), logs.join("\n"));
+  assertBuildPlan(fake, "b-balanced");
+  assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
+  await cleanup();
+});
+
+test("a throwing agent list falls back to the phase-2 present ids", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx({
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+    ],
+  });
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - 1000 });
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: fetchReturning(makePayload(TIERS_B, GENERATED_AT_B)),
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+
+  fake.ctx.agent.list = async () => {
+    throw new Error("list down");
+  };
+
+  timers.timers[0].cb();
+  await flush(10);
+  assertBuildPlan(fake, "b-balanced");
+  assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
+  assert.ok(
+    logs.some((line) => line.includes("refreshed plan=go workload=general")),
+    logs.join("\n"),
+  );
+  await cleanup();
+});
+
 test("a free-only payload change with no free consumers reloads nothing", async () => {
   const gate = deferred();
   const fake = createFakeCtx();
@@ -743,6 +1083,248 @@ test("a failed refresh keeps the last good payload and models", async () => {
   await cleanup();
 });
 
+test("a failed refresh backs off exponentially and persists the failure metadata", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx();
+  const staleFetchedAt = NOW - FOUR_HOURS_MS - 1000;
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: staleFetchedAt });
+  const { deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: async () => {
+      throw new Error("network down");
+    },
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await flush();
+
+  const firstRetry = timers.timers[timers.timers.length - 1];
+  // 5m base with +/-20% jitter.
+  assert.ok(firstRetry.ms >= 240_000 && firstRetry.ms <= 360_000, String(firstRetry.ms));
+  assert.ok(firstRetry.ms < FOUR_HOURS_MS);
+  let stored = await loadState(fake.ctx.storage, fake.ctx.location.directory);
+  assert.equal(/** @type {any} */ (stored.meta)?.failures, 1);
+  assert.equal(/** @type {any} */ (stored.meta)?.lastError, "network down");
+  assert.equal(
+    /** @type {any} */ (stored.meta)?.lastAttemptAt,
+    new Date(NOW).toISOString(),
+  );
+  // The stale fetch time is preserved: backoff does not fake a fresh cache.
+  assert.equal(
+    /** @type {any} */ (stored.meta)?.fetchedAt,
+    new Date(staleFetchedAt).toISOString(),
+  );
+
+  firstRetry.cb();
+  await flush();
+  const secondRetry = timers.timers[timers.timers.length - 1];
+  assert.notEqual(secondRetry, firstRetry);
+  // 10m base with +/-20% jitter.
+  assert.ok(secondRetry.ms >= 480_000 && secondRetry.ms <= 720_000, String(secondRetry.ms));
+  stored = await loadState(fake.ctx.storage, fake.ctx.location.directory);
+  assert.equal(/** @type {any} */ (stored.meta)?.failures, 2);
+  await cleanup();
+});
+
+test("a successful refresh after failures resets the failure metadata", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx();
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - FOUR_HOURS_MS - 1000 });
+  let failing = true;
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: async () => {
+      if (failing) throw new Error("network down");
+      return new Response(JSON.stringify(makePayload(TIERS_B, GENERATED_AT_B)), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await flush();
+  assert.ok(timers.timers[timers.timers.length - 1].ms < FOUR_HOURS_MS);
+
+  failing = false;
+  timers.timers[timers.timers.length - 1].cb();
+  await flush();
+  const stored = await loadState(fake.ctx.storage, fake.ctx.location.directory);
+  assert.equal(/** @type {any} */ (stored.meta)?.failures, 0);
+  assert.equal(/** @type {any} */ (stored.meta)?.lastError, null);
+  assert.equal(
+    /** @type {any} */ (stored.meta)?.lastAttemptAt,
+    /** @type {any} */ (stored.meta)?.fetchedAt,
+  );
+  assert.ok(logs.some((line) => line.includes("refreshed plan=go workload=general")));
+  // Constant injected now: fetchedAt is NOW, so the success timer is a full interval.
+  assert.equal(timers.timers[timers.timers.length - 1].ms, FOUR_HOURS_MS);
+  await cleanup();
+});
+
+test("a successful refresh anchors the next timer to the fetch time", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx();
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - FOUR_HOURS_MS - 1000 });
+  let currentNow = NOW;
+  const originalAgentReload = fake.ctx.agent.reload;
+  fake.ctx.agent.reload = async () => {
+    currentNow += 120_000;
+    return originalAgentReload();
+  };
+  const { deps } = baseDeps({
+    now: () => currentNow,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: async () => {
+      currentNow += 60_000;
+      return new Response(JSON.stringify(makePayload(TIERS_B, GENERATED_AT_B)), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await flush(10);
+
+  // fetchedAt is stamped after the fetch (NOW + 60s); the reload finishes at
+  // NOW + 180s, so the next timer is anchored 120s into the interval, not a
+  // full interval from completion.
+  const next = timers.timers[timers.timers.length - 1];
+  assert.equal(next.ms, FOUR_HOURS_MS - 120_000);
+  await cleanup();
+});
+
+test("a recent failed attempt suppresses the startup fetch and waits out the retry window", async () => {
+  const timers = fakeTimers();
+  const payloadA = makePayload(TIERS_A);
+  const fake = createFakeCtx();
+  await seedCache(fake, {
+    payload: payloadA,
+    fetchedAtMs: NOW - FOUR_HOURS_MS - 1000,
+    meta: {
+      lastAttemptAt: new Date(NOW - 60_000).toISOString(),
+      lastError: "network down",
+      failures: 1,
+    },
+  });
+  let fetchCalls = 0;
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      return fetchReturning(payloadA)();
+    },
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await flush();
+  assert.equal(fetchCalls, 0);
+  assert.ok(logs.some((line) => line.includes("serving from cache")));
+  // 5m un-jittered window minus the 60s already elapsed.
+  const retryTimer = timers.timers.find((entry) => entry.ms === 240_000);
+  assert.ok(retryTimer, timers.timers.map((entry) => entry.ms).join(","));
+
+  await fake.settle();
+  assertBuildPlan(fake, "a-balanced");
+
+  retryTimer.cb();
+  await flush();
+  assert.equal(fetchCalls, 1);
+  await cleanup();
+});
+
+test("failure retry delays stay positive and capped at the interval", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx();
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - FOUR_HOURS_MS - 1000 });
+  const { deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: async () => {
+      throw new Error("network down");
+    },
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await flush();
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const entry = timers.timers[timers.timers.length - 1];
+    assert.ok(entry.ms > 0 && entry.ms <= FOUR_HOURS_MS, `attempt ${attempt}: ${entry.ms}`);
+    entry.cb();
+    await flush();
+  }
+  await cleanup();
+});
+
+test("a failed refresh arms its retry only after the failure meta save completes", async () => {
+  const timers = fakeTimers();
+  const gate = deferred();
+  const fake = createFakeCtx();
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - FOUR_HOURS_MS - 1000 });
+  const keys = stateKeys(fake.ctx.location.directory);
+  const originalSet = fake.ctx.storage.set;
+  fake.ctx.storage.set = async (/** @type {string} */ key, /** @type {unknown} */ value) => {
+    if (key === keys.meta) {
+      await gate.promise;
+      throw new Error("storage down");
+    }
+    return originalSet(key, value);
+  };
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: async () => {
+      throw new Error("network down");
+    },
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await flush();
+  // The failure save is still pending: no error log and no retry timer yet.
+  assert.ok(
+    !logs.some((line) => line.includes("could not store refresh error")),
+    logs.join("\n"),
+  );
+  assert.equal(timers.timers.length, 0);
+
+  gate.resolve(undefined);
+  await flush();
+  assert.ok(
+    logs.some((line) => line.includes("could not store refresh error: storage down")),
+    logs.join("\n"),
+  );
+  assert.equal(timers.timers.length, 1);
+  await cleanup();
+});
+
+test("a reload failure reports the generation agents were last applied from", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx({
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+    ],
+  });
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - 1000 });
+  fake.ctx.agent.reload = async () => {
+    throw new Error("agent reload down");
+  };
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: fetchReturning(makePayload(TIERS_B, GENERATED_AT_B)),
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+
+  timers.timers[0].cb();
+  await flush();
+  const failure = logs.find((line) => line.includes("refresh failed: agent reload down"));
+  assert.ok(failure, logs.join("\n"));
+  // Agents are still on A even though the fetched payload is B.
+  assert.ok(failure.includes(`generated_at ${GENERATED_AT}`), failure);
+  assert.ok(!failure.includes(GENERATED_AT_B), failure);
+  await cleanup();
+});
+
 test("overlapping refresh triggers join the single in-flight run", async () => {
   const timers = fakeTimers();
   const gate = deferred();
@@ -758,7 +1340,8 @@ test("overlapping refresh triggers join the single in-flight run", async () => {
     },
   });
   const cleanup = await plugin.setup(fake.ctx, deps);
-  assert.equal(timers.timers.length, 1);
+  // The refresh timer plus the one-shot startup verification.
+  assert.equal(timers.timers.length, 2);
   timers.timers[0].cb();
   timers.timers[0].cb();
   await flush(2);
@@ -879,6 +1462,42 @@ test("an agent overwritten after phase 2 is reported by end-state verification",
   await cleanup();
 });
 
+test("startup verification still runs when the cache shortcut marked the payload applied", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx({
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+    ],
+    overwritesAfterPhase2: { "gsd-planner": "evil/overwritten" },
+  });
+  // The stored applied record matches the load-time shortcut condition
+  // (tier profiles + default) but says nothing about gsd agents.
+  /** @type {Record<string, string>} */
+  const appliedAgents = { build: TIERS_A.balanced, plan: TIERS_A.balanced };
+  await seedCache(fake, {
+    payload: makePayload(TIERS_A),
+    fetchedAtMs: NOW - 1000,
+    applied: { agents: appliedAgents, defaultModel: TIERS_A.balanced },
+  });
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  // The late transform wins the draft; only the startup verification can see it.
+  assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "overwritten");
+
+  const startupVerify = timers.timers.find((entry) => entry.ms === 150);
+  assert.ok(startupVerify, "startup verification is scheduled");
+  startupVerify.cb();
+  await flush();
+  const warnings = logs.filter((line) => line.includes("did not end on the desired model"));
+  assert.equal(warnings.length, 1, logs.join("\n"));
+  assert.match(warnings[0], /gsd-planner/);
+  await cleanup();
+});
+
 test("a failed reload is recorded and retried on the next refresh with the same payload", async () => {
   const timers = fakeTimers();
   const gate = deferred();
@@ -942,6 +1561,72 @@ test("a failed reload is recorded and retried on the next refresh with the same 
   await flush();
   assert.equal(fetchCalls, 2);
   assert.equal(agentReloadAttempts, 2);
+  assertBuildPlan(fake, "b-balanced");
+  assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
+  assert.equal(fake.effectiveDefaultString(), TIERS_B.balanced);
+  assert.ok(logs.some((line) => line.includes("refreshed plan=go workload=general")));
+  await cleanup();
+});
+
+test("a reload failure after a payload switch is retried instead of confirming the previous desired state", async () => {
+  const timers = fakeTimers();
+  const payloadA = makePayload(TIERS_A);
+  const payloadB = makePayload(TIERS_B, GENERATED_AT_B);
+  const fake = createFakeCtx({
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+    ],
+  });
+  // Payload A is applied from cache and settled, so phase 2 has recorded A's
+  // desired state before B is ever fetched.
+  await seedCache(fake, { payload: payloadA, fetchedAtMs: NOW - 1000 });
+  const originalAgentReload = fake.ctx.agent.reload;
+  let agentReloadAttempts = 0;
+  fake.ctx.agent.reload = async () => {
+    agentReloadAttempts += 1;
+    if (agentReloadAttempts === 1) throw new Error("agent reload down");
+    return originalAgentReload();
+  };
+  let fetchCalls = 0;
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      return new Response(JSON.stringify(payloadB), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  assertBuildPlan(fake, "a-balanced");
+  assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "a-heavy");
+
+  // First refresh fetches B and fails inside agent.reload before B's phase-2
+  // pass records the new desired state; the default has already moved to B.
+  timers.timers[0].cb();
+  await flush();
+  assert.equal(fetchCalls, 1);
+  assert.equal(agentReloadAttempts, 1);
+  assert.ok(
+    logs.some((line) => line.includes("refresh failed: agent reload down")),
+    logs.join("\n"),
+  );
+  assertBuildPlan(fake, "a-balanced");
+  assert.equal(fake.effectiveDefaultString(), TIERS_B.balanced);
+
+  // The next refresh fetches the same B. The recorded desired state still
+  // describes A, so it must not confirm B as already applied: the reload is
+  // retried and agents and default both converge on B.
+  const timerEntry = timers.timers[timers.timers.length - 1];
+  assert.ok(timerEntry, "a follow-up timer is armed after the first refresh");
+  timerEntry.cb();
+  await flush();
+  assert.equal(fetchCalls, 2);
+  assert.equal(agentReloadAttempts, 2);
+  assert.ok(!logs.some((line) => line.includes("payload unchanged")), logs.join("\n"));
   assertBuildPlan(fake, "b-balanced");
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
   assert.equal(fake.effectiveDefaultString(), TIERS_B.balanced);
@@ -1180,7 +1865,7 @@ test("a failed payload write does not advance meta; the next process fetches ane
   await cleanup2();
 });
 
-test("a cached payload whose hash mismatches meta is treated as a cache miss", async () => {
+test("a cached payload whose hash mismatches meta serves its tiers while refetching", async () => {
   const fake = createFakeCtx({
     loadedAgents: [
       { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
@@ -1208,6 +1893,11 @@ test("a cached payload whose hash mismatches meta is treated as a cache miss", a
   assert.ok(logs.some((line) => line.includes("hash mismatch")), logs.join("\n"));
   assert.ok(logs.some((line) => line.includes("cache as a miss")), logs.join("\n"));
   await fake.settle();
+  // The usable payload bytes are served from cache while the forced fetch is
+  // still in flight.
+  assert.equal(fetchCalls, 1);
+  assertBuildPlan(fake, "a-balanced");
+  assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "a-heavy");
 
   gate.resolve(undefined);
   await flush();
@@ -1219,6 +1909,43 @@ test("a cached payload whose hash mismatches meta is treated as a cache miss", a
     /** @type {any} */ (stored.meta)?.sha256,
     hashPayload(makePayload(TIERS_B, GENERATED_AT_B)),
   );
+  await cleanup();
+});
+
+test("a hash-mismatched cached payload that no longer selects is ignored and refetched", async () => {
+  const fake = createFakeCtx();
+  await seedCache(fake, {
+    payload: { schema_version: 1, plans: {} },
+    fetchedAtMs: NOW - 1000,
+    sha256: hashPayload(makePayload(TIERS_A)),
+  });
+  const gate = deferred();
+  let fetchCalls = 0;
+  const { logs, deps } = baseDeps({
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      await gate.promise;
+      return new Response(JSON.stringify(makePayload(TIERS_B, GENERATED_AT_B)), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await flush(2);
+  assert.ok(
+    logs.some((line) => line.includes("ignoring invalid cached payload")),
+    logs.join("\n"),
+  );
+  await fake.settle();
+  // Nothing usable to serve: no tier agents until the fetch resolves.
+  assertNoOgmoTierAgents(fake);
+  assert.equal(fake.effectiveAgent("build")?.model, undefined);
+  assert.ok(fetchCalls >= 1);
+
+  gate.resolve(undefined);
+  await flush();
+  assertBuildPlan(fake, "b-balanced");
   await cleanup();
 });
 
@@ -1326,6 +2053,73 @@ test("a rejected nested transform registration is caught, logged, and retried", 
   } finally {
     process.removeListener("unhandledRejection", onUnhandledRejection);
   }
+});
+
+test("a previously confirmed default that drifts triggers one model reload on an unchanged cycle", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx();
+  /** @type {Record<string, string>} */
+  const appliedAgents = { build: TIERS_A.balanced, plan: TIERS_A.balanced };
+  await seedCache(fake, {
+    payload: makePayload(TIERS_A),
+    fetchedAtMs: NOW - 1000,
+    applied: { agents: appliedAgents, defaultModel: TIERS_A.balanced },
+  });
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: fetchReturning(makePayload(TIERS_A)),
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  assert.equal(fake.effectiveDefaultString(), TIERS_A.balanced);
+
+  // The default drifts after having been confirmed at load time.
+  fake.ctx.model.default = async () => ({
+    data: { providerID: "evil", modelID: "drifted" },
+  });
+
+  timers.timers[0].cb();
+  await flush(10);
+  // One bounded retry: the model domain reloads, agents do not, and the
+  // cycle does not take the unchanged fast path.
+  assert.equal(fake.records.reloadCounts.model, 1);
+  assert.equal(fake.records.reloadCounts.agent, 0);
+  assert.ok(!logs.some((line) => line.includes("payload unchanged")), logs.join("\n"));
+  assert.equal(
+    logs.filter((line) => line.includes("notice: default model reads back as evil/drifted"))
+      .length,
+    1,
+    logs.join("\n"),
+  );
+  await cleanup();
+});
+
+test("an unconfirmed default does not cause reload loops", async () => {
+  const timers = fakeTimers();
+  const fake = createFakeCtx();
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - 1000 });
+  const { logs, deps } = baseDeps({
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetchImpl: fetchReturning(makePayload(TIERS_A)),
+  });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  // Never confirmed: the host falls back to a built-in default.
+  fake.ctx.model.default = async () => ({
+    data: { providerID: "opencode", modelID: "big-pickle" },
+  });
+
+  timers.timers[0].cb();
+  await flush(10);
+  timers.timers[timers.timers.length - 1].cb();
+  await flush(10);
+
+  assert.equal(fake.records.reloadCounts.model, 0);
+  assert.equal(fake.records.reloadCounts.agent, 0);
+  assert.ok(logs.some((line) => line.includes("payload unchanged")), logs.join("\n"));
+  await cleanup();
 });
 
 test("an unconfirmed default readback does not warn when agents end correctly", async () => {

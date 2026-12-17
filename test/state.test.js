@@ -8,6 +8,7 @@ import {
   loadState,
   saveState,
   stateKeys,
+  tiersKey,
 } from "../src/state.js";
 
 /**
@@ -115,6 +116,34 @@ test("hashPayload is stable and content-sensitive", () => {
   assert.match(hashPayload(payload), /^[0-9a-f]{64}$/);
 });
 
+test("tiersKey is canonical across key order and extra keys, and tier-sensitive", () => {
+  const reordered = {
+    free: TIERS_FIXTURE.free,
+    light: TIERS_FIXTURE.light,
+    balanced: TIERS_FIXTURE.balanced,
+    heavy: TIERS_FIXTURE.heavy,
+  };
+  assert.equal(tiersKey(TIERS_FIXTURE), tiersKey(reordered));
+  assert.equal(tiersKey(TIERS_FIXTURE), tiersKey(structuredClone(TIERS_FIXTURE)));
+  assert.equal(tiersKey(TIERS_FIXTURE), tiersKey({ ...TIERS_FIXTURE, generated_at: "2026-01-01" }));
+  for (const tier of ["heavy", "balanced", "light", "free"]) {
+    assert.notEqual(
+      tiersKey({ ...TIERS_FIXTURE, [tier]: "opencode-go/changed" }),
+      tiersKey(TIERS_FIXTURE),
+      `changing ${tier} must change the key`,
+    );
+  }
+});
+
+test("tiersKey handles missing and non-string tier models deterministically", () => {
+  assert.equal(tiersKey(undefined), tiersKey(null));
+  assert.equal(tiersKey(null), tiersKey({}));
+  assert.equal(tiersKey({}), tiersKey({ heavy: 42, balanced: { id: "x" } }));
+  assert.equal(tiersKey({ heavy: "" }), tiersKey({ heavy: "" }));
+  assert.notEqual(tiersKey({ heavy: "" }), tiersKey({}));
+  assert.notEqual(tiersKey({ heavy: "opencode-go/h" }), tiersKey({}));
+});
+
 test("isCacheStale follows fetchedAt and the interval", () => {
   const intervalMs = 4 * 3600 * 1000;
   const fetchedAtMs = Date.parse("2026-01-01T00:00:00Z");
@@ -135,4 +164,18 @@ test("cacheRemainingMs counts down to the stale boundary", () => {
   assert.equal(cacheRemainingMs(meta, intervalMs, fetchedAtMs + 1000), 3000);
   assert.equal(cacheRemainingMs(meta, intervalMs, fetchedAtMs + 9999), 0);
   assert.equal(cacheRemainingMs(null, intervalMs, fetchedAtMs), 0);
+});
+
+test("cacheRemainingMs clamps a future fetchedAt to the interval", () => {
+  const intervalMs = 4000;
+  const fetchedAtMs = Date.parse("2026-01-01T00:00:00Z");
+  const meta = { fetchedAt: "2026-01-01T00:00:00Z" };
+  // Clock moved backwards: fetchedAt is in the future relative to nowMs.
+  assert.equal(cacheRemainingMs(meta, intervalMs, fetchedAtMs - 1), intervalMs);
+  assert.equal(cacheRemainingMs(meta, intervalMs, fetchedAtMs - 10_000), intervalMs);
+  assert.ok(cacheRemainingMs(meta, intervalMs, fetchedAtMs - 10_000) <= intervalMs);
+  // Mid-interval and already-stale values are unchanged by the clamp.
+  assert.equal(cacheRemainingMs(meta, intervalMs, fetchedAtMs + 1000), 3000);
+  assert.equal(cacheRemainingMs(meta, intervalMs, fetchedAtMs + intervalMs), 0);
+  assert.equal(cacheRemainingMs(meta, intervalMs, fetchedAtMs + intervalMs + 1), 0);
 });

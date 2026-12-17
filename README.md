@@ -41,10 +41,10 @@ In priority order:
    replacing stale baked-in models at runtime instead of editing generated
    `gsd-*.md` files.
 
-It refreshes the payload on a schedule (default every 4 hours; short-lived
-processes like `opencode run` use the shared cache instead), is idempotent,
-and never fails silently: a failed refresh keeps the last good payload and
-logs a visible `[ogmo]` error.
+It refreshes the payload on a schedule (default every 4 hours, retrying failures sooner with
+capped exponential backoff; short-lived processes like `opencode run` use the shared cache
+instead), is idempotent, and never fails silently: a failed refresh keeps the last good payload
+and logs a visible `[ogmo]` error.
 
 ## Install
 

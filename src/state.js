@@ -89,6 +89,30 @@ export function hashPayload(raw) {
   return createHash("sha256").update(JSON.stringify(raw)).digest("hex");
 }
 
+// Fixed tier order for canonical selection keys; matches TIERS in payload.js.
+const TIER_ORDER = ["heavy", "balanced", "light", "free"];
+
+/**
+ * Canonical key of the four selected tier model ids (heavy, balanced, light,
+ * free), for change detection that ignores key order, extra keys, and
+ * unrelated payload fields. Missing or non-string tier models serialize as
+ * `null`, so malformed input is still deterministic.
+ * @param {unknown} tiers
+ * @returns {string}
+ */
+export function tiersKey(tiers) {
+  const record =
+    typeof tiers === "object" && tiers !== null
+      ? /** @type {Record<string, unknown>} */ (tiers)
+      : {};
+  return JSON.stringify(
+    TIER_ORDER.map((tier) => {
+      const model = record[tier];
+      return typeof model === "string" ? model : null;
+    }),
+  );
+}
+
 /**
  * @param {{ fetchedAt?: unknown } | null | undefined} meta
  * @param {number} intervalMs
@@ -104,7 +128,9 @@ export function isCacheStale(meta, intervalMs, nowMs) {
 }
 
 /**
- * Milliseconds until the cache goes stale; 0 when already stale.
+ * Milliseconds until the cache goes stale, clamped to `[0, intervalMs]`:
+ * 0 when already stale, and at most `intervalMs` when `fetchedAt` is in the
+ * future relative to `nowMs` (clock moved backwards).
  * @param {{ fetchedAt?: unknown } | null | undefined} meta
  * @param {number} intervalMs
  * @param {number} nowMs
@@ -115,5 +141,5 @@ export function cacheRemainingMs(meta, intervalMs, nowMs) {
   if (typeof fetchedAt !== "string") return 0;
   const fetchedMs = Date.parse(fetchedAt);
   if (Number.isNaN(fetchedMs)) return 0;
-  return Math.max(0, fetchedMs + intervalMs - nowMs);
+  return Math.max(0, Math.min(intervalMs, fetchedMs + intervalMs - nowMs));
 }
