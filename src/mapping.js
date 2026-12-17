@@ -4,8 +4,9 @@
 // to the tier whose optimizer model is used: `standard` is the identity,
 // `budget` shifts every role one tier down (heavy -> balanced,
 // balanced -> light, light -> free, free -> free), and `free` maps every
-// role to `free`. OpenCode's tier agents/default and the GSD mapping draw
-// from this one pool; each surface can select a different profile.
+// role to `free`. OpenCode's build/plan agents and default model, and the
+// GSD mapping, draw from this one pool; each surface can select a different
+// profile.
 //
 // Each GSD agent carries a routing tier (`heavy`, `standard`, or `light`)
 // which resolves to an OGMO role first (heavy -> heavy, standard ->

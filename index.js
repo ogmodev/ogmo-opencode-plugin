@@ -14,7 +14,7 @@ import { isGsdAgentId, resolveGsdTierMap, resolveProfileMap } from "./src/mappin
 import { parseOptions } from "./src/options.js";
 import { fetchPayload, selectTiers } from "./src/payload.js";
 import {
-  TIER_PROFILES,
+  BUILD_PLAN_AGENT_IDS,
   agentMatches,
   appliedFromDesired,
   applyDesiredToEditor,
@@ -224,19 +224,26 @@ export default {
           currentTiers = selection.tiers;
           currentGeneratedAt = selection.generatedAt;
           const defaultTierKey = effectiveTier(options.defaultTier);
-          // A stored applied state that already matches this payload's tier
-          // profiles and default was verified by the process that saved it.
+          const cachedDefaultModel =
+            defaultTierKey === null ? null : (currentTiers?.[defaultTierKey] ?? null);
+          // A stored applied state that already matches this payload's
+          // build/plan model and default was verified by the process that
+          // saved it. With `defaultTier: "off"` build/plan carry no
+          // tier-derived model, so only the (null) default is checked —
+          // unless a build/plan override is configured, in which case this
+          // shortcut stays conservative and verification decides.
+          const hasBuildPlanOverride = BUILD_PLAN_AGENT_IDS.some((agentId) =>
+            Object.prototype.hasOwnProperty.call(options.agents, agentId),
+          );
           if (
             metaMemory?.sha256 !== null &&
             metaMemory?.sha256 !== undefined &&
-            TIER_PROFILES.every(
-              (agentProfile) =>
-                appliedMemory.agents[agentProfile.id] ===
-                currentTiers?.[profileMap[agentProfile.tier] ?? agentProfile.tier],
-            ) &&
+            appliedMemory.defaultModel === cachedDefaultModel &&
             (defaultTierKey === null
-              ? appliedMemory.defaultModel === null
-              : appliedMemory.defaultModel === (currentTiers?.[defaultTierKey] ?? null))
+              ? !hasBuildPlanOverride
+              : BUILD_PLAN_AGENT_IDS.every(
+                  (agentId) => appliedMemory.agents[agentId] === cachedDefaultModel,
+                ))
           ) {
             appliedHash = metaMemory.sha256;
           }

@@ -52,6 +52,7 @@ const DEFAULT_BUILTINS = [
   { id: "build", mode: "primary", description: "The default agent." },
   { id: "general", mode: "subagent", description: "General-purpose agent." },
   { id: "explore", mode: "subagent", description: "Exploration agent." },
+  { id: "plan", mode: "primary", description: "Plan agent." },
 ];
 
 /**
