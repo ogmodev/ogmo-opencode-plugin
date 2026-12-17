@@ -159,7 +159,10 @@ it defensively:
    `default model reads back as <actual>, not <desired> (the provider may be unavailable or
    another plugin may override the default)` — never repeated for the same pair, so a real
    override (or a host falling back to a built-in default when the payload model is not
-   registered locally) stays visible without becoming an agent warning.
+   registered locally) stays visible without becoming an agent warning. A default that was
+   previously confirmed and then drifts counts as a failed verification: the cycle falls through,
+   reloads the model domain once, and records the readback as unconfirmed, after which it is
+   treated like the host-fallback case (notice only, no reload loop).
 
 The probe passes this pattern repeatedly (three consecutive full runs). The ordering contract
 remains an open question.
@@ -469,7 +472,10 @@ the plugin does not half-apply a bad configuration.
    - set the `build`/`plan` models from `defaultTier` (model only);
    - if the GSD add-on is enabled and detected, apply the agent mapping.
 5. Schedule the first refresh without blocking `setup`: run it immediately when there is no
-   cached payload or the cached `meta.fetchedAt` is older than `intervalHours`; otherwise arm the
+   cached payload or the cached `meta.fetchedAt` is older than `intervalHours`, and also when the
+   cached payload came from a different `payloadUrl` or failed its integrity check (its tiers are
+   still served meanwhile). Exception: a stale cache whose last attempt failed recently serves
+   the cache and waits out the remaining un-jittered retry window instead. Otherwise arm the
    timer for the remaining time. OpenCode processes are often short-lived (`opencode run`), so a
    fixed delay from process start would rarely fire. The shared `ctx.storage` cache means
    concurrent or repeated processes fetch at most once per interval each and apply the cache
@@ -485,9 +491,11 @@ Each fetch applies the same rules: HTTPS-only URL, HTTPS-only redirects, timeout
 schema-version check, plan/workload selection and model-id validation. OGMO caches the last
 good payload locally in plugin storage and never writes user configuration.
 
-A `setTimeout` chain (not `setInterval`) runs every `intervalHours`, with an `unref()` so it never
-keeps a headless process alive. One run is in flight at a time; a trigger that arrives during a run
-joins it. Each run:
+A `setTimeout` chain (not `setInterval`) with an `unref()` so it never keeps a headless process
+alive. One run is in flight at a time; a trigger that arrives during a run joins it. A successful
+run anchors the next timer to `fetchedAt + intervalHours`; a failed run retries with capped
+exponential backoff (5 minutes doubling per consecutive failure, ±20% jitter, capped at
+`intervalHours`). Each run:
 
 1. Fetch the payload: HTTPS only, 20 s timeout, 5 MB cap, at most 3 redirects and every
    redirect must stay HTTPS, then JSON parse.
@@ -495,9 +503,11 @@ joins it. Each run:
    (`^opencode-go/[A-Za-z0-9][A-Za-z0-9._-]*$`).
 3. Select the four tier models. `plans.<plan>.profiles.<workload>.tiers` is primary; for
    `general`, `plans.<plan>.tiers` is a fallback.
-4. Compare the payload hash with the last good payload. If unchanged, log
-   `[ogmo] payload unchanged` and reschedule.
-5. If changed, store it as the last good payload, recompute the desired default model and agent
+4. If the payload hash or the four selected tier models match what was last applied, probe the
+   live end state. When the probe confirms, log `[ogmo] payload unchanged` and reschedule; a
+   tiers-equal payload with a different raw hash is stored too so `meta.sha256` stays accurate.
+   When the probe fails, continue with step 5 in the same run.
+5. Otherwise store it as the last good payload, recompute the desired default model and agent
    map, and reload only the domains that changed:
    - `ctx.model.reload()` when the default model changed;
    - `ctx.agent.reload()` when any agent model changed.
@@ -512,8 +522,9 @@ Failures are visible and never destructive:
 ```
 
 The last good payload and the last applied map are kept. A failed refresh never clears models and
-never writes a partial map. If there is no cached payload, agents keep whatever OpenCode loaded
-from their `.md` files, and the log says so.
+never writes a partial map. The `generated_at` note names the generation the agents were last
+applied from when known, otherwise the cached meta generation. If there is no cached payload,
+agents keep whatever OpenCode loaded from their `.md` files, and the log says so.
 
 ### Idempotence
 
@@ -522,9 +533,11 @@ from their `.md` files, and the log says so.
 - The default model is set only when the refresh run finds it differs from
   `ctx.model.default()` (the transform itself cannot read the live default; see above).
 - A reload is issued only when the desired map differs from the applied map.
-- A second refresh with the same payload makes no model or agent writes and no reloads; it
-  only refreshes the fetch timestamp, which is correct because it stops short-lived processes
-  from refetching within the interval.
+- A second refresh with the same payload (or one whose selected tier models are equal) probes
+  the live end state first: when it confirms, it makes no model or agent writes and no reloads;
+  it only refreshes the fetch timestamp, which is correct because it stops short-lived processes
+  from refetching within the interval. When the probe finds drift, the run reloads only the
+  affected domains instead of skipping.
 
 ### State and caching
 
@@ -535,7 +548,7 @@ from their `.md` files, and the log says so.
 |---|---|
 | `payload` | Last good `select.json` (validated). |
 | `applied` | `{ "agent-id": "provider/model", ... }` and the applied default model. |
-| `meta` | `{ fetchedAt, generatedAt, sha256, lastError }`. |
+| `meta` | `{ fetchedAt, generatedAt, sha256, lastError, lastAttemptAt, failures, payloadUrl }`. |
 
 For multi-workspace safety, keys are suffixed with a hash of `ctx.location.directory`, because
 `ctx.storage` is shared by plugin id, not by workspace.
