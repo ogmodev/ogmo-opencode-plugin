@@ -25,6 +25,8 @@ function normalize(text) {
 const design = normalize(readRepoFile("docs/DESIGN.md"));
 const readme = normalize(readRepoFile("README.md"));
 const smoke = readRepoFile("scripts/smoke-ogmo.sh");
+const probe = readRepoFile("scripts/probe-ogmo-plugin.sh");
+const site = readRepoFile("site/index.html");
 const packageJson = JSON.parse(readRepoFile("package.json"));
 
 test("the minimum OpenCode version is enforced at runtime, not via engines.opencode", () => {
@@ -110,6 +112,32 @@ test("the smoke script asserts refresh success and scopes idempotence to run 2",
   assert.ok(
     !smoke.includes("grep -Rqs") && !smoke.includes('"$T/data" ||'),
     "smoke must not grep the data dir (which holds earlier runs' logs) for idempotence",
+  );
+});
+
+test("docs describe build/plan models from the selected tier and claim no ogmo tier agents", () => {
+  for (const [name, text] of [
+    ["README.md", readme],
+    ["docs/DESIGN.md", design],
+    ["scripts/smoke-ogmo.sh", smoke],
+    ["scripts/probe-ogmo-plugin.sh", probe],
+    ["site/index.html", site],
+  ]) {
+    for (const agentId of ["ogmo-heavy", "ogmo-balanced", "ogmo-light", "ogmo-free"]) {
+      assert.ok(!text.includes(agentId), `${name} must not mention ${agentId}`);
+    }
+  }
+  assert.ok(
+    readme.includes("Sets the model of OpenCode's built-in `build` and `plan` agents"),
+    "README must describe setting the build/plan models",
+  );
+  assert.ok(
+    design.includes("## Build and plan models"),
+    "DESIGN must document the build/plan model behavior",
+  );
+  assert.ok(
+    smoke.includes("check_build_plan"),
+    "smoke must assert the build/plan models against the live payload",
   );
 });
 

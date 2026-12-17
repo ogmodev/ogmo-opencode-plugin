@@ -5,6 +5,3 @@ export const PLUGIN_ID = "ogmo";
 
 /** @type {string} */
 export const LOG_PREFIX = "[ogmo]";
-
-/** @type {string} */
-export const AGENT_PREFIX = PLUGIN_ID + "-";

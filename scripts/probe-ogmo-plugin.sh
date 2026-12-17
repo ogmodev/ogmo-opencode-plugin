@@ -11,7 +11,8 @@
 #      the same pass;
 #   3. `ctx.model.transform(editor => editor.default.set(providerID, modelID))`
 #      sets OpenCode's default model;
-#   4. `editor.update(id, ...)` creates new primary agents;
+#   4. `editor.update(id, ...)` sets the model of the built-in primary
+#      agents `build` and `plan` (mode and description untouched);
 #   5. a gsd-* agent is visible in the editor at phase-2 time (the `gsd: auto`
 #      detection signal);
 #   6. `ctx.agent.reload()` / `ctx.model.reload()` re-run transforms, so a
@@ -134,12 +135,12 @@ export default {
         const ids = editor2.list().map((a) => a.id);
         note("agent-phase2 ids=" + JSON.stringify(ids));
         note("gsd-detected=" + ids.some((id) => id.startsWith("gsd-")));
-        for (const [tier, model] of Object.entries(TIERS)) {
-          const { providerID, id } = ref(model);
-          editor2.update("ogmo-" + tier, (a) => {
-            a.model = { id, providerID };
-            a.mode = "primary";
-            a.description = "OGMO " + tier + " tier profile.";
+        // The built-in primary agents carry the selected tier's model,
+        // model only: their mode and description are OpenCode's own.
+        const selected = ref(TIERS[desiredTier]);
+        for (const agentId of ["build", "plan"]) {
+          editor2.update(agentId, (a) => {
+            a.model = { id: selected.id, providerID: selected.providerID };
           });
         }
         // Unknown gsd-* agents default to the balanced tier.
@@ -165,6 +166,8 @@ export default {
       show("reload-check-default", m2?.data ? m2.data.providerID + "/" + m2.data.modelID : m2);
       const got = await ctx.agent.get({ agentID: "probe-agent" });
       note("reload-check-agent=" + JSON.stringify(got?.data?.model));
+      const built = await ctx.agent.get({ agentID: "build" });
+      note("reload-check-build=" + JSON.stringify(built?.data?.model));
     }
   },
 };
@@ -211,11 +214,15 @@ jq -e '.[] | select(.id == "probe-agent") | .model == {"id":"model-b","providerI
   "$T/agents.json" >/dev/null || fail "probe-agent did not end on provider-b/model-b"
 echo "PASS transform: probe-agent ended on provider-b/model-b"
 
-for tier in heavy balanced light free; do
-  jq -e --arg id "ogmo-$tier" '.[] | select(.id == $id) | .mode == "primary" and (.model != null)' \
-    "$T/agents.json" >/dev/null || fail "ogmo-$tier was not created as a primary agent with a model"
+# defaultTier is "heavy" in this probe's options, so build and plan carry
+# the heavy tier model; their built-in primary mode is preserved.
+for agent_id in build plan; do
+  jq -e --arg id "$agent_id" '.[] | select(.id == $id) | .mode == "primary" and .model == {"id":"subq-savant-1.4-free","providerID":"opencode"}' \
+    "$T/agents.json" >/dev/null || fail "$agent_id did not end on the heavy tier model as a primary agent"
 done
-echo "PASS tier profiles: ogmo-heavy/balanced/light/free created as primary agents"
+jq -e '[.[] | select(.id | startswith("ogmo-"))] | length == 0' \
+  "$T/agents.json" >/dev/null || fail "ogmo-* tier agents were created"
+echo "PASS build/plan: build and plan ended on the selected tier model, no ogmo-* agents created"
 
 jq -e '.[] | select(.id == "gsd-probe") | .model == {"id":"deepseek-v4.1-flash-free","providerID":"opencode"}' \
   "$T/agents.json" >/dev/null || fail "gsd-probe did not get the balanced tier model"
@@ -230,6 +237,8 @@ echo "PASS default model: ctx.model.transform set it to the configured tier"
 PROBE_REFRESH=1 "$OC" debug agents --standalone >/dev/null
 grep -q '^reload-check-agent={"id":"model-c","providerID":"provider-c"}$' "$T/probe.log" \
   || fail "agent reload did not apply the refreshed model"
+grep -q '^reload-check-build={"id":"seaglass-alpha-free","providerID":"opencode"}$' "$T/probe.log" \
+  || fail "agent reload did not apply the refreshed build model"
 grep -q '^reload-check-default="opencode/seaglass-alpha-free"$' "$T/probe.log" \
   || fail "model reload did not apply the refreshed default"
 echo "PASS reload: refreshed agent and default models applied without a restart"

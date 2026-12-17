@@ -5,7 +5,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import plugin from "../index.js";
-import { TIER_PROFILES } from "../src/reconcile.js";
 import { hashPayload, loadState, stateKeys } from "../src/state.js";
 import { createFakeCtx } from "./fake-ctx.js";
 
@@ -26,6 +25,28 @@ const TIERS_B = {
   light: "opencode-go/b-light",
   free: "opencode-go/b-free",
 };
+
+// The plugin must never create or update these agents any more.
+const OGMO_TIER_AGENT_IDS = ["ogmo-heavy", "ogmo-balanced", "ogmo-light", "ogmo-free"];
+
+/**
+ * Asserts the built-in build and plan agents both carry the given model id.
+ * @param {any} fake
+ * @param {string} modelId
+ */
+function assertBuildPlan(fake, modelId) {
+  assert.equal(fake.effectiveAgent("build")?.model?.id, modelId, "build model");
+  assert.equal(fake.effectiveAgent("plan")?.model?.id, modelId, "plan model");
+}
+
+/**
+ * @param {any} fake
+ */
+function assertNoOgmoTierAgents(fake) {
+  for (const agentId of OGMO_TIER_AGENT_IDS) {
+    assert.equal(fake.effectiveAgent(agentId), undefined, agentId);
+  }
+}
 
 /**
  * @param {Record<string, string>} tiers
@@ -181,7 +202,7 @@ test("unknown option keys warn but do not block registration", async () => {
   assert.ok(logs.some((line) => /unknown option\(s\): bogus/.test(line)));
   assert.ok(fake.records.registrationsMade.agent >= 1);
   await fake.settle();
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assertBuildPlan(fake, "a-balanced");
   await cleanup();
 });
 
@@ -229,12 +250,15 @@ test("fresh cache is served without fetching and the timer waits the remainder",
   assert.equal(timers.timers[0].unrefCalled, true);
 
   await fake.settle();
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.providerID, "opencode-go");
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.mode, "primary");
-  assert.equal(fake.effectiveAgent("ogmo-balanced")?.model?.id, "a-balanced");
-  assert.equal(fake.effectiveAgent("ogmo-light")?.model?.id, "a-light");
-  assert.equal(fake.effectiveAgent("ogmo-free")?.model?.id, "a-free");
+  // build/plan (standard profile, balanced default tier) carry the balanced
+  // model; their built-in mode and description are preserved.
+  assertBuildPlan(fake, "a-balanced");
+  assert.equal(fake.effectiveAgent("build")?.model?.providerID, "opencode-go");
+  assert.equal(fake.effectiveAgent("build")?.mode, "primary");
+  assert.equal(fake.effectiveAgent("build")?.description, "The default agent.");
+  assert.equal(fake.effectiveAgent("plan")?.mode, "primary");
+  assert.equal(fake.effectiveAgent("plan")?.description, "Plan agent.");
+  assertNoOgmoTierAgents(fake);
   // GSD mapping: planner heavy, mapper light.
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "a-heavy");
   assert.equal(fake.effectiveAgent("gsd-codebase-mapper")?.model?.id, "a-light");
@@ -282,8 +306,14 @@ test("phase 1 sees only built-ins; phase 2 sees loaded agents (two-phase orderin
   await cleanup();
 });
 
-test("defaultTier off registers no model transform and leaves the default alone", async () => {
-  const fake = createFakeCtx({ options: { defaultTier: "off" } });
+test("defaultTier off registers no model transform and leaves the default and build/plan alone", async () => {
+  const fake = createFakeCtx({
+    options: { defaultTier: "off" },
+    loadedAgents: [
+      { id: "build", model: "stale/build-old", mode: "primary", description: "The default agent." },
+      { id: "plan", model: "stale/plan-old", mode: "primary", description: "Plan agent." },
+    ],
+  });
   await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - 1000 });
   const { deps } = baseDeps();
   const cleanup = await plugin.setup(fake.ctx, deps);
@@ -291,7 +321,12 @@ test("defaultTier off registers no model transform and leaves the default alone"
   assert.ok(fake.records.registrationsMade.agent >= 1);
   await fake.settle();
   assert.equal(fake.effectiveDefaultString(), null);
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  // build/plan models are untouched when the tier-derived model is off.
+  assert.equal(fake.effectiveAgent("build")?.model?.id, "build-old");
+  assert.equal(fake.effectiveAgent("build")?.model?.providerID, "stale");
+  assert.equal(fake.effectiveAgent("plan")?.model?.id, "plan-old");
+  assert.equal(fake.effectiveAgent("plan")?.model?.providerID, "stale");
+  assertNoOgmoTierAgents(fake);
   await cleanup();
 });
 
@@ -307,7 +342,7 @@ test("gsd off leaves gsd agents untouched", async () => {
   const cleanup = await plugin.setup(fake.ctx, deps);
   await fake.settle();
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "planner-old");
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assertBuildPlan(fake, "a-balanced");
   await cleanup();
 });
 
@@ -356,11 +391,10 @@ test("profile budget applies the shared profile to OpenCode and GSD together", a
   const { logs, deps } = baseDeps();
   const cleanup = await plugin.setup(fake.ctx, deps);
   await fake.settle();
-  // OpenCode tier agents shift one tier down.
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-balanced");
-  assert.equal(fake.effectiveAgent("ogmo-balanced")?.model?.id, "a-light");
-  assert.equal(fake.effectiveAgent("ogmo-light")?.model?.id, "a-free");
-  assert.equal(fake.effectiveAgent("ogmo-free")?.model?.id, "a-free");
+  // build/plan carry the default-tier model: balanced resolves through the
+  // budget profile to light.
+  assertBuildPlan(fake, "a-light");
+  assertNoOgmoTierAgents(fake);
   // The default tier (balanced) resolves through the profile to light.
   assert.equal(fake.effectiveDefaultString(), TIERS_A.light);
   // GSD inherits the same profile and shifts down identically.
@@ -376,10 +410,8 @@ test("profile budget applies the shared profile to OpenCode and GSD together", a
     logs.join("\n"),
   );
   for (const agentId of [
-    "ogmo-heavy",
-    "ogmo-balanced",
-    "ogmo-light",
-    "ogmo-free",
+    "build",
+    "plan",
     "gsd-planner",
     "gsd-executor",
     "gsd-codebase-mapper",
@@ -410,10 +442,8 @@ test("opencodeProfile and gsdProfile override profile independently", async () =
   const cleanup = await plugin.setup(fake.ctx, deps);
   await fake.settle();
   // OpenCode follows its explicit `standard` override.
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
-  assert.equal(fake.effectiveAgent("ogmo-balanced")?.model?.id, "a-balanced");
-  assert.equal(fake.effectiveAgent("ogmo-light")?.model?.id, "a-light");
-  assert.equal(fake.effectiveAgent("ogmo-free")?.model?.id, "a-free");
+  assertBuildPlan(fake, "a-balanced");
+  assertNoOgmoTierAgents(fake);
   assert.equal(fake.effectiveDefaultString(), TIERS_A.balanced);
   // GSD follows its explicit `free` override.
   for (const agentId of ["gsd-planner", "gsd-executor", "gsd-codebase-mapper", "gsd-future"]) {
@@ -425,7 +455,7 @@ test("opencodeProfile and gsdProfile override profile independently", async () =
   await cleanup();
 });
 
-test("gsdProfile budget maps gsd agents one tier down without touching ogmo profiles or the default", async () => {
+test("gsdProfile budget maps gsd agents one tier down without touching build/plan or the default", async () => {
   const fake = createFakeCtx({
     options: { gsdProfile: "budget" },
     loadedAgents: [
@@ -452,16 +482,14 @@ test("gsdProfile budget maps gsd agents one tier down without touching ogmo prof
   const unknownLines = logs.filter((line) => line.includes("unknown gsd agent gsd-future"));
   assert.equal(unknownLines.length, 1, logs.join("\n"));
   assert.ok(unknownLines[0].includes("defaulting to light"), unknownLines[0]);
-  // The ogmo-* tier profiles and the default model are unaffected.
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
-  assert.equal(fake.effectiveAgent("ogmo-balanced")?.model?.id, "a-balanced");
-  assert.equal(fake.effectiveAgent("ogmo-light")?.model?.id, "a-light");
-  assert.equal(fake.effectiveAgent("ogmo-free")?.model?.id, "a-free");
+  // build/plan and the default model are unaffected.
+  assertBuildPlan(fake, "a-balanced");
+  assertNoOgmoTierAgents(fake);
   assert.equal(fake.effectiveDefaultString(), TIERS_A.balanced);
   await cleanup();
 });
 
-test("gsdTiers partial override applies on top of the standard profile without touching ogmo profiles or the default", async () => {
+test("gsdTiers partial override applies on top of the standard profile without touching build/plan or the default", async () => {
   const fake = createFakeCtx({
     options: { gsdTiers: { heavy: "balanced", light: "free" } },
     loadedAgents: [
@@ -489,21 +517,19 @@ test("gsdTiers partial override applies on top of the standard profile without t
   const unknownLines = logs.filter((line) => line.includes("unknown gsd agent gsd-future"));
   assert.equal(unknownLines.length, 1, logs.join("\n"));
   assert.ok(unknownLines[0].includes("defaulting to balanced"), unknownLines[0]);
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assertBuildPlan(fake, "a-balanced");
   assert.equal(fake.effectiveDefaultString(), TIERS_A.balanced);
   await cleanup();
 });
 
-test("an already-matching tier profile is not updated again (idempotence)", async () => {
-  const balanced = TIER_PROFILES.find((p) => p.tier === "balanced");
-  assert.ok(balanced);
+test("an already-matching build model is not updated again (idempotence)", async () => {
   const fake = createFakeCtx({
     loadedAgents: [
       {
-        id: balanced.id,
+        id: "build",
         model: TIERS_A.balanced,
         mode: "primary",
-        description: balanced.description,
+        description: "The default agent.",
       },
     ],
   });
@@ -511,9 +537,44 @@ test("an already-matching tier profile is not updated again (idempotence)", asyn
   const { deps } = baseDeps();
   const cleanup = await plugin.setup(fake.ctx, deps);
   await fake.settle();
-  assert.equal(fake.updatesFor(balanced.id, 1), 0);
-  assert.ok(fake.updatesFor("ogmo-heavy", 1) >= 1);
-  assert.equal(fake.effectiveAgent(balanced.id)?.model?.id, "a-balanced");
+  assert.equal(fake.updatesFor("build", 1), 0);
+  assert.ok(fake.updatesFor("plan", 1) >= 1);
+  assertBuildPlan(fake, "a-balanced");
+  assertNoOgmoTierAgents(fake);
+  await cleanup();
+});
+
+test("profile free sets build and plan to the free model", async () => {
+  const fake = createFakeCtx({
+    options: { profile: "free" },
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+    ],
+  });
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - 1000 });
+  const { deps } = baseDeps();
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  assertBuildPlan(fake, "a-free");
+  assertNoOgmoTierAgents(fake);
+  assert.equal(fake.effectiveDefaultString(), TIERS_A.free);
+  assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "a-free");
+  await cleanup();
+});
+
+test("per-agent overrides for build and plan win last over the tier-derived model", async () => {
+  const fake = createFakeCtx({
+    options: { agents: { build: "heavy", plan: "light" } },
+  });
+  await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - 1000 });
+  const { deps } = baseDeps();
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  assert.equal(fake.effectiveAgent("build")?.model?.id, "a-heavy");
+  assert.equal(fake.effectiveAgent("plan")?.model?.id, "a-light");
+  // The default model still follows defaultTier, unaffected by the overrides.
+  assert.equal(fake.effectiveDefaultString(), TIERS_A.balanced);
+  assertNoOgmoTierAgents(fake);
   await cleanup();
 });
 
@@ -540,7 +601,9 @@ test("no cache: first pass keeps models, refresh applies via reload and stores c
       line.includes("no cached payload yet; keeping existing models until the first refresh"),
     ),
   );
-  assert.equal(fake.effectiveAgent("ogmo-heavy"), undefined);
+  assert.equal(fake.effectiveAgent("build")?.model, undefined);
+  assert.equal(fake.effectiveAgent("plan")?.model, undefined);
+  assertNoOgmoTierAgents(fake);
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "planner-old");
 
   gate.resolve(
@@ -552,7 +615,7 @@ test("no cache: first pass keeps models, refresh applies via reload and stores c
   await flush();
   assert.ok(fake.records.reloadCounts.agent >= 1);
   assert.ok(fake.records.reloadCounts.model >= 1);
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "b-heavy");
+  assertBuildPlan(fake, "b-balanced");
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
   assert.equal(fake.effectiveDefaultString(), TIERS_B.balanced);
 
@@ -576,7 +639,7 @@ test("stale cache with an unchanged payload performs no reloads", async () => {
   const { logs, deps } = baseDeps({ fetchImpl: () => gate.promise });
   const cleanup = await plugin.setup(fake.ctx, deps);
   await fake.settle();
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assertBuildPlan(fake, "a-balanced");
 
   gate.resolve(
     new Response(JSON.stringify(makePayload(TIERS_A)), {
@@ -597,7 +660,7 @@ test("stale cache with an unchanged payload performs no reloads", async () => {
   await cleanup();
 });
 
-test("a free-only payload change reloads agents but not the model domain", async () => {
+test("a free-only payload change with no free consumers reloads nothing", async () => {
   const gate = deferred();
   const fake = createFakeCtx();
   await seedCache(fake, { payload: makePayload(TIERS_A), fetchedAtMs: NOW - FOUR_HOURS_MS - 1000 });
@@ -605,6 +668,7 @@ test("a free-only payload change reloads agents but not the model domain", async
   const cleanup = await plugin.setup(fake.ctx, deps);
   await fake.settle();
   assert.equal(fake.effectiveDefaultString(), TIERS_A.balanced);
+  assertBuildPlan(fake, "a-balanced");
 
   const changed = { ...TIERS_A, free: "opencode-go/a-free-v2" };
   gate.resolve(
@@ -614,11 +678,15 @@ test("a free-only payload change reloads agents but not the model domain", async
     }),
   );
   await flush();
+  // Under the standard profile with no GSD agents and no free override,
+  // nothing consumes the free tier: build/plan and the default (balanced)
+  // are unchanged, so neither domain reloads.
   assert.equal(fake.records.reloadCounts.model, 0);
-  assert.equal(fake.records.reloadCounts.agent, 1);
-  assert.equal(fake.effectiveAgent("ogmo-free")?.model?.id, "a-free-v2");
+  assert.equal(fake.records.reloadCounts.agent, 0);
+  assertBuildPlan(fake, "a-balanced");
+  assertNoOgmoTierAgents(fake);
   assert.equal(fake.effectiveDefaultString(), TIERS_A.balanced);
-  assert.ok(logs.some((line) => line.includes("agentsChanged=1")));
+  assert.ok(logs.some((line) => line.includes("agentsChanged=0")));
   await cleanup();
 });
 
@@ -640,7 +708,7 @@ test("a balanced payload change reloads both domains", async () => {
   assert.equal(fake.records.reloadCounts.model, 1);
   assert.equal(fake.records.reloadCounts.agent, 1);
   assert.equal(fake.effectiveDefaultString(), TIERS_B.balanced);
-  assert.equal(fake.effectiveAgent("ogmo-balanced")?.model?.id, "b-balanced");
+  assertBuildPlan(fake, "b-balanced");
   await cleanup();
 });
 
@@ -667,7 +735,7 @@ test("a failed refresh keeps the last good payload and models", async () => {
         line.includes(`using cached payload generated_at ${GENERATED_AT}`),
     ),
   );
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assertBuildPlan(fake, "a-balanced");
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "a-heavy");
   const stored = await loadState(fake.ctx.storage, fake.ctx.location.directory);
   assert.deepEqual(stored.payload, payloadA);
@@ -760,7 +828,7 @@ test("a second process with the same storage serves the cache without fetching",
   const cleanup2 = await plugin.setup(second.ctx, secondDeps.deps);
   await second.settle();
   assert.equal(fetchCalls, 0);
-  assert.equal(second.effectiveAgent("ogmo-heavy")?.model?.id, "b-heavy");
+  assertBuildPlan(second, "b-balanced");
   assert.equal(second.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
   assert.ok(secondDeps.logs.some((line) => line.includes("serving from cache")));
   await cleanup2();
@@ -806,7 +874,8 @@ test("an agent overwritten after phase 2 is reported by end-state verification",
   const appliedAgents =
     /** @type {any} */ (stored.applied)?.agents ?? {};
   assert.equal(appliedAgents["gsd-planner"], undefined);
-  assert.equal(appliedAgents["ogmo-heavy"], TIERS_A.heavy);
+  assert.equal(appliedAgents["build"], TIERS_A.balanced);
+  assert.equal(appliedAgents["plan"], TIERS_A.balanced);
   await cleanup();
 });
 
@@ -842,7 +911,9 @@ test("a failed reload is recorded and retried on the next refresh with the same 
   const cleanup = await plugin.setup(fake.ctx, deps);
   await flush(2);
   await fake.settle();
-  assert.equal(fake.effectiveAgent("ogmo-heavy"), undefined);
+  assert.equal(fake.effectiveAgent("build")?.model, undefined);
+  assert.equal(fake.effectiveAgent("plan")?.model, undefined);
+  assertNoOgmoTierAgents(fake);
 
   gate.resolve(undefined);
   await flush();
@@ -871,7 +942,7 @@ test("a failed reload is recorded and retried on the next refresh with the same 
   await flush();
   assert.equal(fetchCalls, 2);
   assert.equal(agentReloadAttempts, 2);
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "b-heavy");
+  assertBuildPlan(fake, "b-balanced");
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
   assert.equal(fake.effectiveDefaultString(), TIERS_B.balanced);
   assert.ok(logs.some((line) => line.includes("refreshed plan=go workload=general")));
@@ -905,7 +976,9 @@ test("storage failures during a successful refresh are logged and models still a
   const cleanup = await plugin.setup(fake.ctx, deps);
   await flush(2);
   await fake.settle();
-  assert.equal(fake.effectiveAgent("ogmo-heavy"), undefined);
+  assert.equal(fake.effectiveAgent("build")?.model, undefined);
+  assert.equal(fake.effectiveAgent("plan")?.model, undefined);
+  assertNoOgmoTierAgents(fake);
 
   gate.resolve(
     new Response(JSON.stringify(makePayload(TIERS_B)), {
@@ -916,7 +989,7 @@ test("storage failures during a successful refresh are logged and models still a
   await flush();
 
   // The refresh still applies the fetched tiers in memory.
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "b-heavy");
+  assertBuildPlan(fake, "b-balanced");
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
   assert.equal(fake.effectiveDefaultString(), TIERS_B.balanced);
   assert.ok(logs.some((line) => line.includes("refreshed plan=go workload=general")));
@@ -983,7 +1056,7 @@ test("a live default read failure is logged and the refresh still completes", as
     ),
   );
   // Refresh completed: models and storage reflect the fetched payload.
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "b-heavy");
+  assertBuildPlan(fake, "b-balanced");
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
   assert.equal(fake.effectiveDefaultString(), TIERS_B.balanced);
   assert.ok(logs.some((line) => line.includes("refreshed plan=go workload=general")));
@@ -1005,7 +1078,7 @@ test("storage failure for unchanged cache metadata is logged and models are kept
   const { logs, deps } = baseDeps({ fetchImpl: () => gate.promise });
   const cleanup = await plugin.setup(fake.ctx, deps);
   await fake.settle();
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assertBuildPlan(fake, "a-balanced");
 
   gate.resolve(
     new Response(JSON.stringify(makePayload(TIERS_A)), {
@@ -1019,7 +1092,7 @@ test("storage failure for unchanged cache metadata is logged and models are kept
     logs.some((line) => line.includes("could not store cache metadata: storage down")),
   );
   assert.ok(logs.some((line) => line.includes("payload unchanged")));
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assertBuildPlan(fake, "a-balanced");
   assert.equal(fake.effectiveDefaultString(), TIERS_A.balanced);
   await cleanup();
 });
@@ -1061,7 +1134,7 @@ test("a failed payload write does not advance meta; the next process fetches ane
   const cleanup1 = await plugin.setup(first.ctx, firstDeps.deps);
   await flush(2);
   await first.settle();
-  assert.equal(first.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assertBuildPlan(first, "a-balanced");
 
   gate.resolve(undefined);
   await flush();
@@ -1070,7 +1143,7 @@ test("a failed payload write does not advance meta; the next process fetches ane
     firstDeps.logs.some((line) => line.includes("could not store payload: payload write down")),
   );
   // The new payload still applies in memory in this process.
-  assert.equal(first.effectiveAgent("ogmo-heavy")?.model?.id, "b-heavy");
+  assertBuildPlan(first, "b-balanced");
   const storedAfterFirst = await loadState(first.ctx.storage, first.ctx.location.directory);
   assert.equal(/** @type {any} */ (storedAfterFirst.payload)?.plans?.go?.tiers?.heavy, TIERS_A.heavy);
   assert.equal(/** @type {any} */ (storedAfterFirst.meta)?.sha256, hashPayload(payloadA));
@@ -1097,12 +1170,12 @@ test("a failed payload write does not advance meta; the next process fetches ane
   const cleanup2 = await plugin.setup(second.ctx, secondDeps.deps);
   await flush(2);
   await second.settle();
-  assert.equal(second.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assertBuildPlan(second, "a-balanced");
 
   gate2.resolve(undefined);
   await flush();
   assert.equal(secondFetches, 1);
-  assert.equal(second.effectiveAgent("ogmo-heavy")?.model?.id, "b-heavy");
+  assertBuildPlan(second, "b-balanced");
   assert.equal(second.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
   await cleanup2();
 });
@@ -1139,7 +1212,7 @@ test("a cached payload whose hash mismatches meta is treated as a cache miss", a
   gate.resolve(undefined);
   await flush();
   assert.equal(fetchCalls, 1);
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "b-heavy");
+  assertBuildPlan(fake, "b-balanced");
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
   const stored = await loadState(fake.ctx.storage, fake.ctx.location.directory);
   assert.equal(
@@ -1218,7 +1291,9 @@ test("a rejected nested transform registration is caught, logged, and retried", 
     const cleanup = await plugin.setup(fake.ctx, deps);
     await fake.settle();
     await flush();
-    assert.equal(fake.effectiveAgent("ogmo-heavy"), undefined);
+    assert.equal(fake.effectiveAgent("build")?.model, undefined);
+    assert.equal(fake.effectiveAgent("plan")?.model, undefined);
+    assertNoOgmoTierAgents(fake);
     assert.ok(
       logs.some((line) =>
         line.includes(
@@ -1240,7 +1315,7 @@ test("a rejected nested transform registration is caught, logged, and retried", 
     // A later pass retries and succeeds.
     await fake.settle();
     await flush();
-    assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+    assertBuildPlan(fake, "a-balanced");
     assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "a-heavy");
     assert.equal(fake.effectiveDefaultString(), TIERS_A.balanced);
     assert.deepEqual(unhandled, []);
@@ -1271,7 +1346,7 @@ test("an unconfirmed default readback does not warn when agents end correctly", 
   const { logs, deps } = baseDeps({ fetchImpl: fetchReturning(makePayload(TIERS_B)) });
   const cleanup = await plugin.setup(fake.ctx, deps);
   await flush();
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "b-heavy");
+  assertBuildPlan(fake, "b-balanced");
   assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "b-heavy");
   assert.ok(logs.some((line) => line.includes("refreshed plan=go workload=general")));
   assert.ok(
@@ -1280,7 +1355,8 @@ test("an unconfirmed default readback does not warn when agents end correctly", 
   );
   const stored = await loadState(fake.ctx.storage, fake.ctx.location.directory);
   const applied = /** @type {any} */ (stored.applied);
-  assert.equal(applied?.agents?.["ogmo-heavy"], TIERS_B.heavy);
+  assert.equal(applied?.agents?.["build"], TIERS_B.balanced);
+  assert.equal(applied?.agents?.["plan"], TIERS_B.balanced);
   assert.equal(applied?.defaultModel, null);
   await cleanup();
 });
@@ -1360,7 +1436,7 @@ test("transform disposal failures are logged during cleanup", async () => {
   const { logs, deps } = baseDeps();
   const cleanup = await plugin.setup(fake.ctx, deps);
   await fake.settle();
-  assert.equal(fake.effectiveAgent("ogmo-heavy")?.model?.id, "a-heavy");
+  assertBuildPlan(fake, "a-balanced");
 
   await cleanup();
   assert.ok(

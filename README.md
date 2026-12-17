@@ -28,11 +28,14 @@ In priority order:
    for a configurable tier (`heavy`, `balanced`, `light`, `free`; default
    `balanced`) resolved through the active OpenCode profile, at startup and
    whenever the payload changes.
-2. **Native tier profiles.** Creates or updates four primary agents —
-   `ogmo-heavy`, `ogmo-balanced`, `ogmo-light`, `ogmo-free` — each carrying
-   the optimizer model for its tier role under the active OpenCode profile,
-   plus a short "when to use me" description, so you can select a tier
-   directly.
+2. **Build and plan models.** Sets the model of OpenCode's built-in
+   `build` and `plan` agents to the optimizer pick for the selected tier —
+   the same `defaultTier` model resolved through the active OpenCode
+   profile (for example, the `standard` profile with the default
+   `balanced` tier gives them the `balanced` model, `budget` with
+   `balanced` gives them the `light` model, and `free` gives them the
+   `free` model). Only their model is set; their mode and description are
+   left untouched. `"defaultTier": "off"` leaves them untouched.
 3. **GSD add-on.** When open-gsd agents are present, sets every `gsd-*`
    agent's model from the shared profile pool and GSD mapping below,
    replacing stale baked-in models at runtime instead of editing generated
@@ -92,11 +95,11 @@ name instead:
 | `enabled` | boolean | `true` | When `false`, no transforms and no timer. |
 | `plan` | `"go" \| "go-plus" \| "go-teams"` | `"go"` | Optimizer plan to read. |
 | `workload` | `"general" \| "engineering" \| "fast"` | `"general"` | Optimizer workload profile. |
-| `defaultTier` | `"heavy" \| "balanced" \| "light" \| "free" \| "off"` | `"balanced"` | Tier role used for OpenCode's default model, resolved through the active OpenCode profile. `"off"` leaves the default model untouched. |
+| `defaultTier` | `"heavy" \| "balanced" \| "light" \| "free" \| "off"` | `"balanced"` | Tier role used for OpenCode's default model and for the built-in `build`/`plan` agents' models, resolved through the active OpenCode profile. `"off"` leaves the default model and (apart from any explicit per-agent override) `build`/`plan` untouched. |
 | `intervalHours` | integer `1..168` | `4` | Refresh interval. |
 | `payloadUrl` | string | `https://ogmo.dev/ogmo/select.json` | Must be `https://`. Redirects must stay HTTPS (max 3). |
 | `profile` | `"standard" \| "budget" \| "free"` | `"standard"` | Shared tier profile: applies to both OpenCode and GSD unless overridden per surface. |
-| `opencodeProfile` | `"standard" \| "budget" \| "free"` | value of `profile` | OpenCode-specific profile override for the `ogmo-*` tier agents and `defaultTier`. |
+| `opencodeProfile` | `"standard" \| "budget" \| "free"` | value of `profile` | OpenCode-specific profile override for the `build`/`plan` models and `defaultTier`. |
 | `gsd` | `"auto" \| "on" \| "off"` | `"auto"` | GSD add-on: `auto` enables it when a `gsd-*` agent is present, `on` always applies it, `off` never touches `gsd-*` agents. |
 | `gsdProfile` | `"standard" \| "budget" \| "free"` | value of `profile` | GSD-specific profile override. Setting only `gsdProfile` (the historical configuration) leaves OpenCode on `standard` unless `profile` or `opencodeProfile` is also set. |
 | `gsdTiers` | object | `{}` | Per-routing-tier final OGMO tier overrides on top of the effective GSD profile, e.g. `{ "heavy": "balanced" }`. Keys are `heavy`/`standard`/`light`; values are `heavy`/`balanced`/`light`/`free`. Values are final tiers, not profile roles. |
@@ -136,12 +139,11 @@ to the tier whose optimizer model is used:
 | `budget` | `balanced` | `light` | `free` | `free` |
 | `free` | `free` | `free` | `free` | `free` |
 
-- **OpenCode:** the four `ogmo-*` tier agents correspond to the four roles,
-  and `defaultTier` (`balanced` by default) names a role resolved through
-  the same profile. With `"profile": "budget"`, `ogmo-heavy` uses the
-  `balanced` model, `ogmo-balanced` uses `light`, `ogmo-light` uses `free`,
-  and the default model uses the `light` pick; no `ogmo-*` agent is placed
-  on `heavy`.
+- **OpenCode:** `defaultTier` (`balanced` by default) names a role resolved
+  through the same profile. The resulting model is set on both built-in
+  agents, `build` and `plan` (model only), and as the default model. With
+  `"profile": "budget"` and the default `defaultTier`, `build` and `plan`
+  use the `light` pick; no agent is placed on `heavy` by this rule.
 - **GSD:** each agent's GSD routing tier maps to a role first — GSD `heavy`
   to the `heavy` role, GSD `standard` to `balanced`, and GSD `light` to
   `light` — and then goes through the selected profile.
@@ -160,8 +162,9 @@ OpenCode's built-in default.
 
 That means **enabling OGMO's default model replaces a `model` you pinned in
 `opencode.json`**. If you pin a model there (for example a self-hosted one)
-and want to keep it while still getting the tier agents and the GSD
-add-on, set `"defaultTier": "off"`. OGMO logs the tier and model it sets as
+and want to keep it while still using the GSD add-on (and any explicit
+per-agent `build`/`plan` overrides you configure), set
+`"defaultTier": "off"`. OGMO logs the tier and model it sets as
 the default at startup so the override is visible.
 
 ## GSD add-on
@@ -180,7 +183,8 @@ GSD profile — `gsdProfile` when set, otherwise `profile`, defaulting to
 
 Under the `budget` profile mapping, every GSD agent shifts one tier down
 from the standard mapping, so none is placed on `heavy`; under `profile:
-"budget"` the OpenCode `ogmo-*` agents and default model shift the same way.
+"budget"` the OpenCode `build`/`plan` models and default model shift the
+same way.
 `gsdTiers` customizes individual routing tiers on top of the effective GSD
 profile, for example
 `{ "profile": "budget", "gsdTiers": { "heavy": "heavy" } }` keeps the

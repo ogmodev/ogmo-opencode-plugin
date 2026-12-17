@@ -4,7 +4,7 @@ Status: design only, not implemented.
 Target: OpenCode v2 plugin API (verified against OpenCode v2.4.5).
 Names (decided): plugin id `ogmo`, package `ogmo-opencode-plugin`, repository
 `ogmodev/ogmo-opencode-plugin`. The name lives in one module (`src/brand.js`):
-`PLUGIN_ID = "ogmo"`, `LOG_PREFIX = "[ogmo]"`, and `AGENT_PREFIX = PLUGIN_ID + "-"`.
+`PLUGIN_ID = "ogmo"` and `LOG_PREFIX = "[ogmo]"`.
 No other code hardcodes the repository name.
 
 ## Goal
@@ -17,10 +17,9 @@ models the [OGMO optimizer](https://github.com/ogmodev/ogmo) at
 1. **Default model at startup.** Set OpenCode's default model to the optimizer pick for a
    user-configurable tier role (`heavy`, `balanced`, `light`, `free`; default `balanced`),
    resolved through the active OpenCode tier profile.
-2. **Native tier profiles.** Create or update four primary OpenCode agents,
-   `ogmo-heavy`, `ogmo-balanced`, `ogmo-light`, `ogmo-free`, each carrying the optimizer model
-   for its tier role under the active OpenCode tier profile and a short "when to use me"
-   description, so a user can select a tier directly.
+2. **Build and plan models.** Set the model of OpenCode's built-in `build` and `plan` agents
+   to the optimizer pick for `defaultTier` resolved through the active OpenCode tier profile
+   (the same model as the default model in item 1), model only. No tier agents are created.
 3. **GSD add-on.** When open-gsd is present, set every `gsd-*` agent's model from the shared
    profile pool and the agent-to-role mapping in [GSD add-on](#gsd-add-on). This replaces stale
    baked models and runtime fallbacks instead of editing the generated `gsd-*.md` files.
@@ -174,7 +173,7 @@ PASS options: ctx.options came from the opencode.json plugins entry
 PASS ordering: phase1 ran before the agent.md loader, phase2 after it
 PASS gsd detection: gsd-probe visible in phase2
 PASS transform: probe-agent ended on provider-b/model-b
-PASS tier profiles: ogmo-heavy/balanced/light/free created as primary agents
+PASS build/plan: build and plan ended on the selected tier model, no ogmo-* agents created
 PASS gsd mapping: unknown gsd-* agent defaulted to balanced
 PASS default model: ctx.model.transform set it to the configured tier
 PASS reload: refreshed agent and default models applied without a restart
@@ -193,7 +192,7 @@ What each assertion proves:
 | ordering | Setup-time transforms precede the `.md` loader; a nested transform follows it. |
 | gsd detection | `gsd-*` ids are visible in the phase-2 editor list. |
 | transform | `editor.update(id, a => a.model = …)` changes an agent's effective model. |
-| tier profiles | `editor.update` upserts new agents and `mode: "primary"` persists. |
+| build/plan | `editor.update` sets a built-in agent's model and its `mode: "primary"` persists. |
 | gsd mapping | The mapping falls back to `balanced` for an unknown `gsd-*` agent. |
 | default model | `editor.default.set(providerID, modelID)` sets OpenCode's default model. |
 | reload | `ctx.agent.reload()` / `ctx.model.reload()` re-apply refreshed desired state. |
@@ -229,45 +228,40 @@ editor.default.set(providerID, rest.join("/"));
   each request targeted. With both a static `model` and the plugin default present, the request
   went to the plugin's model. The static key works when no plugin sets a default.
 - Consequence: enabling OGMO's default model **replaces** a `model` the user pinned in
-  `opencode.json`. `defaultTier: "off"` leaves the default model alone so that a pinned `model`
-  (for example a self-hosted model) keeps working while the tier agents and GSD add-on still
-  apply. At startup, OGMO logs the tier and model it set as the default, so the override is
-  visible.
+  `opencode.json`. `defaultTier: "off"` leaves the default model (and the tier-derived
+  `build`/`plan` models) alone so that a pinned `model` (for example a self-hosted model)
+  keeps working while the GSD add-on still applies. At startup, OGMO logs the tier and model
+  it set as the default, so the override is visible.
 - `ctx.model.default()` does not reflect the static `model` key, so OGMO cannot detect a pinned
   model from inside the plugin. The `off` value is the explicit opt-out.
 
-## Tier agent profiles
+## Build and plan models
 
-`AGENT_PREFIX = "ogmo-"` is a single exported constant. The four agents are ordinary OpenCode
-agents created or updated through the phase-2 agent transform:
+OGMO does not create tier agents. Instead, through the phase-2 agent transform, it sets the
+model of OpenCode's built-in primary agents `build` and `plan`:
 
-| Agent id | Tier | Model | Mode | Description |
-|---|---|---|---|---|
-| `ogmo-heavy` | heavy | `tiers.heavy` | primary | Hardest work: multi-file architecture, deep debugging, complex refactors where quality matters more than latency or cost. |
-| `ogmo-balanced` | balanced | `tiers.balanced` | primary | Ordinary implementation work: feature slices, tests, and refactors with a clear specification. This is the default. |
-| `ogmo-light` | light | `tiers.light` | primary | Mechanical or high-volume work: renames, formatting, boilerplate, quick lookups, first-pass triage. |
-| `ogmo-free` | free | `tiers.free` | primary | Throwaway or exploratory zero-cost work, and a fallback when subscription quota is exhausted. |
+| Agent id | Model |
+|---|---|
+| `build` | `tiers[profileMap[defaultTier]]` |
+| `plan` | `tiers[profileMap[defaultTier]]` |
 
-The descriptions are the established wording for these four tiers. The `Tier` column is an
-OGMO tier role, and the `Model` column shows the `standard` profile. Under any profile, the
-model is `tiers[profileMap[role]]` (see [Shared tier profiles](#shared-tier-profiles)): for
-example under `budget`, `ogmo-heavy` carries `tiers.balanced`, `ogmo-balanced` carries
-`tiers.light`, `ogmo-light` carries `tiers.free`, and `ogmo-free` carries `tiers.free`.
+Both agents carry the same model: the default-tier model resolved through the active
+OpenCode profile (see [Shared tier profiles](#shared-tier-profiles)), which is also the
+default model. For example, the `standard` profile with the default `balanced` tier gives
+both agents the `balanced` model; `budget` with `balanced` gives them `light`; `free` gives
+them `free`.
 
-**Mode: `primary`.** The `Agent` type allows `"subagent" | "primary" | "all"`
-(`@opencode-ai/sdk@1.14.50 dist/v2/gen/types.gen.d.ts:1234`). These are model profiles, not task
-roles: a user selects one as their session agent. `primary` makes them directly selectable.
-`subagent` would hide them behind the subagent tool, and `all` would additionally expose them as
-spawn targets with no task prompt of their own. `primary` is the narrow, intentional choice; the
-probe confirms it persists in the agent listing.
+**Model only.** `build` and `plan` are built-in primary agents with their own mode and
+description. OGMO sets only `model` on them and never overwrites their mode or description;
+the probe confirms their `primary` mode persists in the agent listing. The update is skipped
+when the model already matches.
 
-Creation is an upsert: `editor.update(id, agent => { … })` creates the agent when it is absent
-(the probe creates all four). OGMO sets `model`, `mode` and `description` explicitly, and skips
-the update when all three already match.
+**`defaultTier: "off"`.** The tier-derived model is not applied to `build`/`plan` (and no
+default model is set). An explicit per-agent `agents` override for `build` or `plan`, if
+configured, still wins last — `build`/`plan` count as managed/present for override purposes.
 
-Setting `editor.default("ogmo-balanced")` (the default agent) is a possible UX improvement. The
-call is accepted, but 2.4.5's `debug agents` output did not expose the default agent, so its
-effect is unverified. It is listed as an open question and is not part of the verified design.
+OGMO does not set a default agent and does not create selectable tier profiles; tier
+selection is expressed by choosing `profile`/`defaultTier` (and per-agent overrides).
 
 ## Shared tier profiles
 
@@ -280,9 +274,9 @@ OpenCode and the GSD add-on draw from one profile pool. A profile maps each OGMO
 | `budget` | `balanced` | `light` | `free` | `free` |
 | `free` | `free` | `free` | `free` | `free` |
 
-- **OpenCode** uses the four roles directly: the `ogmo-*` tier profiles represent `heavy`,
-  `balanced`, `light`, `free`, and `defaultTier` names one of those roles. Both resolve their
-  model through the active OpenCode profile.
+- **OpenCode:** `defaultTier` names one of the four roles (`heavy`, `balanced`, `light`,
+  `free`). The role resolves through the active OpenCode profile, and the resulting model is
+  set on both built-in agents, `build` and `plan`, and as the default model.
 - **GSD** maps each agent's routing tier to a role first — GSD `heavy` → `heavy`, GSD
   `standard` → `balanced`, GSD `light` → `light` — and then applies the effective GSD profile.
 - `profile` (default `standard`) selects the shared profile for both surfaces. `opencodeProfile`
@@ -337,7 +331,7 @@ final OGMO tiers:
 
 `budget` maps every GSD agent one tier down from the standard mapping, so
 no GSD agent is placed on the `heavy` tier under the profile mapping; with
-`profile: "budget"` the four `ogmo-*` tier profiles and `defaultTier` shift
+`profile: "budget"` the `build`/`plan` models and `defaultTier` shift
 through the same profile. GSD precedence is effective GSD profile
 (`gsdProfile` else `profile` else `standard`) → `gsdTiers` → `agents`:
 `gsdTiers` entries overlay the chosen profile with final tiers, and per-agent
@@ -432,7 +426,7 @@ warning; invalid values fail visibly.
 | `intervalHours` | integer | `4` | `1..168`. |
 | `payloadUrl` | string | `https://ogmo.dev/ogmo/select.json` | Must be `https://`. |
 | `profile` | `"standard" \| "budget" \| "free"` | `"standard"` | Shared tier profile applied to both OpenCode and GSD unless overridden per surface (see [Shared tier profiles](#shared-tier-profiles)). |
-| `opencodeProfile` | `"standard" \| "budget" \| "free"` | value of `profile` | OpenCode-specific profile override for the `ogmo-*` tier profiles and `defaultTier`. |
+| `opencodeProfile` | `"standard" \| "budget" \| "free"` | value of `profile` | OpenCode-specific profile override for the `build`/`plan` models and `defaultTier`. |
 | `gsd` | `"auto" \| "on" \| "off"` | `"auto"` | Enables the GSD add-on. |
 | `gsdProfile` | `"standard" \| "budget" \| "free"` | value of `profile` | GSD-specific profile override. Setting only `gsdProfile` (the historical configuration) leaves OpenCode on `standard` unless `profile` or `opencodeProfile` is set. |
 | `gsdTiers` | object | `{}` | Per-routing-tier final OGMO tier overrides on top of the effective GSD profile. Keys are `heavy`/`standard`/`light`; values are `heavy`/`balanced`/`light`/`free` (final tiers, not profile roles). |
@@ -472,7 +466,7 @@ the plugin does not half-apply a bad configuration.
    [Transform ordering](#transform-ordering-and-the-two-phase-pattern)).
 4. In phase 2:
    - apply the default model (`ctx.model` domain);
-   - create/update the four `ogmo-*` profiles;
+   - set the `build`/`plan` models from `defaultTier` (model only);
    - if the GSD add-on is enabled and detected, apply the agent mapping.
 5. Schedule the first refresh without blocking `setup`: run it immediately when there is no
    cached payload or the cached `meta.fetchedAt` is older than `intervalHours`; otherwise arm the
@@ -523,8 +517,8 @@ from their `.md` files, and the log says so.
 
 ### Idempotence
 
-- Agent updates are skipped when `model`, `mode` and `description` already match
-  (`editor.get(id)`).
+- Agent updates are skipped when the managed model already matches (`editor.get(id)`);
+  mode and description are not managed for `build`/`plan` or for GSD agents.
 - The default model is set only when the refresh run finds it differs from
   `ctx.model.default()` (the transform itself cannot read the live default; see above).
 - A reload is issued only when the desired map differs from the applied map.
@@ -595,8 +589,8 @@ ogmo-opencode-plugin/
   test/*.test.js        # node:test
 ```
 
-The plugin id is `ogmo`, the log prefix is `[ogmo]`, and the agent prefix is the single constant
-`AGENT_PREFIX = "ogmo-"`.
+The plugin id is `ogmo` and the log prefix is `[ogmo]`, both single constants in
+`src/brand.js`.
 
 ## Relationship with open-gsd config
 
@@ -692,8 +686,9 @@ Vendor the real payload as `test/fixtures/select.json` byte-for-byte from
 
 `scripts/probe-ogmo-plugin.sh` is the committed end-to-end proof. It creates an isolated config
 with a plugin entry and options, a probe agent, and a `gsd-*` stand-in; runs
-`opencode debug agents --standalone`; and asserts options, ordering, GSD detection, agent
-creation, default model, mapping, reload and both plugin directory discovery paths. It never
+`opencode debug agents --standalone`; and asserts options, ordering, GSD detection, the
+`build`/`plan` models, default model, mapping, reload and both plugin directory discovery
+paths. It never
 touches the real config. Run it in CI when an OpenCode binary is available, and locally with:
 
 ```bash
@@ -712,8 +707,10 @@ payload change updates models without an OpenCode restart.
    registration-order behavior in 2.4.5. A future version could change it. End-state
    verification outside the transforms is the defense; a documented ordering or priority API
    would be better.
-2. **Default agent.** Does `editor.default("ogmo-balanced")` change the default agent in 2.4.5?
-   It is accepted but not observable through `debug agents`.
+2. **Build/plan precedence.** OGMO sets the `build`/`plan` models in its phase-2 transform.
+   If a user pins models on those agents in configuration, or another transform runs later,
+   the pinned or later value may win; end-state verification names the mismatch. Whether
+   configuration pinning outranks a phase-2 update in an interactive session is unverified.
 3. **Resolved: static `model` precedence.** The plugin default outranks the static `model` key,
    and `-m` outranks the plugin (probe run 4). Still unverified: whether the TUI's remembered
    last-used model outranks the plugin default in an interactive session.

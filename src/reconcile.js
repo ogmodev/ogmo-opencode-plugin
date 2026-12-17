@@ -2,10 +2,9 @@
 //
 // The editor is the phase-2 transform draft: `list()` / `get(id)` read it and
 // `update(id, mutate)` upserts into it. An update is skipped when everything
-// this plugin manages for that agent (model, and mode/description for the tier
-// profiles) already matches.
+// this plugin manages for that agent (the model; mode/description are never
+// managed for the built-in build/plan agents) already matches.
 
-import { AGENT_PREFIX } from "./brand.js";
 import { computeGsdTiers, isGsdAgentId, resolveProfileMap } from "./mapping.js";
 
 /**
@@ -17,37 +16,14 @@ import { computeGsdTiers, isGsdAgentId, resolveProfileMap } from "./mapping.js";
  */
 
 /**
- * The four native tier profiles, in selection order.
- * @type {ReadonlyArray<{ tier: string, id: string, description: string }>}
+ * The built-in primary agents whose model is set from the selected tier.
+ * Both carry the same model (`tiers[profileMap[defaultTier]]`); only their
+ * model is managed — their mode and description belong to OpenCode.
+ * @type {readonly string[]}
  */
-export const TIER_PROFILES = Object.freeze([
-  {
-    tier: "heavy",
-    id: AGENT_PREFIX + "heavy",
-    description:
-      "Hardest work: multi-file architecture, deep debugging, complex refactors where quality matters more than latency or cost.",
-  },
-  {
-    tier: "balanced",
-    id: AGENT_PREFIX + "balanced",
-    description:
-      "Ordinary implementation work: feature slices, tests, and refactors with a clear specification. This is the default.",
-  },
-  {
-    tier: "light",
-    id: AGENT_PREFIX + "light",
-    description:
-      "Mechanical or high-volume work: renames, formatting, boilerplate, quick lookups, first-pass triage.",
-  },
-  {
-    tier: "free",
-    id: AGENT_PREFIX + "free",
-    description:
-      "Throwaway or exploratory zero-cost work, and a fallback when subscription quota is exhausted.",
-  },
-]);
+export const BUILD_PLAN_AGENT_IDS = Object.freeze(["build", "plan"]);
 
-const TIER_PROFILE_IDS = new Set(TIER_PROFILES.map((profile) => profile.id));
+const BUILD_PLAN_AGENT_ID_SET = new Set(BUILD_PLAN_AGENT_IDS);
 
 /**
  * Splits a payload model id at the first `/` into `{ id, providerID }`.
@@ -103,13 +79,18 @@ export function agentMatches(current, want) {
 
 /**
  * Computes the desired agent map and default model for one pass.
- * Order: tier profiles, then the GSD mapping, then per-agent overrides merged
- * last. `profile` maps the four `ogmo-*` tier profiles and `defaultTier`
- * through the shared profile pool; `gsdProfile`/`gsdTiers` select the GSD
- * mapping from the same pool. Explicit `gsdTiers`/`agents` entries name final
- * tiers and win last. Overrides apply only to agents present in this pass
- * (tier profiles count as present because this plugin creates them); with
+ * Order: the built-in `build`/`plan` agents, then the GSD mapping, then
+ * per-agent overrides merged last. `profile` maps `defaultTier` through the
+ * shared profile pool; the resulting model (`tiers[profileMap[defaultTier]]`,
+ * the same value as `defaultModel`) is set on both `build` and `plan`, model
+ * only. `gsdProfile`/`gsdTiers` select the GSD mapping from the same pool.
+ * Explicit `gsdTiers`/`agents` entries name final tiers and win last.
+ * Overrides apply only to agents present in this pass (`build`/`plan` count
+ * as managed/present because they are built-in primary agents); with
  * `gsd: "off"`, `gsd-*` agents are never touched, not even via an override.
+ * With `defaultTier: "off"` the tier-derived `build`/`plan` model is not
+ * applied (an explicit per-agent override for them, if configured, still
+ * wins last, as for any present agent).
  * @param {{ tiers: Record<string, string> | null, presentIds?: readonly string[], gsdMode?: string, profile?: string, gsdProfile?: string, gsdTiers?: Record<string, string>, overrides?: Record<string, string>, defaultTier?: string, onUnknown?: (agentId: string) => void }} input
  * @returns {DesiredState}
  */
@@ -131,13 +112,10 @@ export function computeDesired(input) {
   const gsdMode = input.gsdMode ?? "auto";
   const overrides = input.overrides ?? {};
 
-  for (const definition of TIER_PROFILES) {
-    const effectiveTier = profileMap[definition.tier] ?? definition.tier;
-    agents.set(definition.id, {
-      model: tiers[effectiveTier],
-      mode: "primary",
-      description: definition.description,
-    });
+  if (defaultModel !== null) {
+    for (const agentId of BUILD_PLAN_AGENT_IDS) {
+      agents.set(agentId, { model: defaultModel });
+    }
   }
 
   const gsdAgentTiers = computeGsdTiers(presentIds, {
@@ -154,7 +132,7 @@ export function computeDesired(input) {
   const present = new Set(presentIds);
   for (const [agentId, tier] of Object.entries(overrides)) {
     if (gsdMode === "off" && isGsdAgentId(agentId)) continue;
-    if (!present.has(agentId) && !TIER_PROFILE_IDS.has(agentId)) continue;
+    if (!present.has(agentId) && !BUILD_PLAN_AGENT_ID_SET.has(agentId)) continue;
     const model = tiers[tier];
     if (model === undefined) continue;
     const existing = agents.get(agentId);

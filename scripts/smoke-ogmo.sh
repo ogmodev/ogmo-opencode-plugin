@@ -7,8 +7,9 @@
 #
 #   1. the plugin loads from an opencode.json `plugins` object entry pointing
 #      at this repo, with options { defaultTier: "balanced", gsd: "auto" };
-#   2. ogmo-heavy/balanced/light/free are primary agents on the live
-#      go/general tier models;
+#   2. the built-in build and plan agents carry the live go/general
+#      balanced model (the default tier under the standard profile), and
+#      no ogmo-* tier agents are created;
 #   3. a gsd-planner stand-in gets the heavy model and a
 #      gsd-codebase-mapper stand-in gets the light model;
 #   4. a second run is idempotent: same models, and the log says the payload
@@ -100,7 +101,7 @@ fail() {
   echo "--- last stderr ---" >&2
   cat "$T/stderr.log" >&2 2>/dev/null || true
   echo "--- last agents (relevant) ---" >&2
-  jq -c '.[] | select(.id | startswith("ogmo-") or . == "gsd-planner" or . == "gsd-codebase-mapper") | {id, mode, model}' \
+  jq -c '.[] | select(.id == "build" or .id == "plan" or .id == "gsd-planner" or .id == "gsd-codebase-mapper") | {id, mode, model}' \
     "$T/agents.json" >&2 2>/dev/null || cat "$T/agents.json" >&2 2>/dev/null || true
   echo "--- isolated dir kept logs under $T ---" >&2
   exit 1
@@ -129,15 +130,18 @@ expected_ref() {
   jq -nc --arg m "$1" '{id: ($m | split("/") | .[1:][0]), providerID: ($m | split("/")[0])}'
 }
 
-check_tier_agents() {
+check_build_plan() {
   local file="$1"
-  for tier in heavy balanced light free; do
-    eval "want=\"\$EXPECTED_${tier}\""
-    jq -e --arg id "ogmo-$tier" --argjson want "$(expected_ref "$want")" '
-      .[] | select(.id == $id)
-      | .mode == "primary" and .model == $want
-    ' "$file" >/dev/null || return 1
-  done
+  # build and plan both carry the balanced model (defaultTier under the
+  # standard profile), model only.
+  jq -e --argjson want "$(expected_ref "$EXPECTED_balanced")" '
+    [.[] | select(.id == "build" or .id == "plan")] as $bp
+    | ($bp | length == 2)
+      and ($bp | map(.model == $want) | all)
+  ' "$file" >/dev/null || return 1
+  # No ogmo-* tier agents are created.
+  jq -e '[.[] | select(.id | startswith("ogmo-"))] | length == 0' \
+    "$file" >/dev/null || return 1
   jq -e --argjson want "$(expected_ref "$EXPECTED_heavy")" '
     .[] | select(.id == "gsd-planner") | .model == $want
   ' "$file" >/dev/null || return 1
@@ -170,22 +174,22 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
   if [ "$attempt" -eq 1 ] && grep -q "refreshed plan=go workload=general" "$T/stderr.log"; then
     firstRefreshed=1
   fi
-  if check_tier_agents "$T/agents.json"; then
+  if check_build_plan "$T/agents.json"; then
     converged=$attempt
     break
   fi
   echo "attempt $attempt: end state not visible yet (first refresh may land on a later run); retrying"
   sleep 2
 done
-[ "$converged" -gt 0 ] || fail "tier agents / gsd mapping never converged to the live payload after 10 runs"
+[ "$converged" -gt 0 ] || fail "build/plan models / gsd mapping never converged to the live payload after 10 runs"
 [ "$firstRefreshed" -eq 1 ] || fail "first run did not log 'refreshed plan=go workload=general'"
 echo "PASS first refresh log: first run logged 'refreshed plan=go workload=general'"
-echo "PASS tier profiles: ogmo-heavy/balanced/light/free are primary agents on the live go/general models"
+echo "PASS build/plan: build and plan carry the live balanced model and no ogmo-* tier agents were created"
 echo "PASS gsd mapping: gsd-planner got the heavy model, gsd-codebase-mapper got the light model"
 echo "PASS first refresh: end state visible on run $converged (later runs read the cached payload)"
 
 # --- idempotence: a second run with a fresh cache changes nothing ------------
-jq -c '[.[] | select(.id | startswith("ogmo-") or . == "gsd-planner" or . == "gsd-codebase-mapper")
+jq -c '[.[] | select(.id == "build" or .id == "plan" or .id == "gsd-planner" or .id == "gsd-codebase-mapper")
         | {id, mode, model}] | sort_by(.id)' "$T/agents.json" >"$T/models-run1.json"
 
 cp "$T/stderr.log" "$T/stderr-run1.log" 2>/dev/null || true
@@ -193,11 +197,11 @@ cp "$T/stderr.log" "$T/stderr-run1.log" 2>/dev/null || true
 timeout 120 "$OC" debug agents --standalone --print-logs >"$T/agents2.json" 2>"$T/stderr.log" \
   || fail "second opencode debug agents run failed"
 
-jq -c '[.[] | select(.id | startswith("ogmo-") or . == "gsd-planner" or . == "gsd-codebase-mapper")
+jq -c '[.[] | select(.id == "build" or .id == "plan" or .id == "gsd-planner" or .id == "gsd-codebase-mapper")
         | {id, mode, model}] | sort_by(.id)' "$T/agents2.json" >"$T/models-run2.json"
 cmp -s "$T/models-run1.json" "$T/models-run2.json" \
   || fail "second run changed models (not idempotent): $(diff "$T/models-run1.json" "$T/models-run2.json" | tr '\n' ' ')"
-check_tier_agents "$T/agents2.json" || fail "second run no longer matches the live payload"
+check_build_plan "$T/agents2.json" || fail "second run no longer matches the live payload"
 
 # Scope this to run 2's own stderr only: the data dir also holds earlier
 # runs' server logs, which must not satisfy run 2's idempotence assertion.

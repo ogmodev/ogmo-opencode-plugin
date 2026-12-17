@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OGMO for OpenCode</title>
-<meta name="description" content="OpenCode v2 plugin that applies the OpenCode Go models OGMO selects: default model, tier agents and GSD agent models through one shared tier-profile pool.">
+<meta name="description" content="OpenCode v2 plugin that applies the OpenCode Go models OGMO selects: default model, build/plan models and GSD agent models through one shared tier-profile pool.">
 <style>
   :root { color-scheme: light dark; }
   body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
@@ -18,7 +18,7 @@
 <p>An <a href="https://opencode.ai">OpenCode</a> v2 plugin that applies the OpenCode Go models that the <a href="/ogmo/">OGMO optimizer</a> selects. It works in memory and never writes your configuration files.</p>
 <ol>
   <li><strong>Default model.</strong> Sets the default model to the pick for a chosen tier (<code>heavy</code>, <code>balanced</code>, <code>light</code> or <code>free</code>; default <code>balanced</code>).</li>
-  <li><strong>Tier agents.</strong> Adds <code>ogmo-heavy</code>, <code>ogmo-balanced</code>, <code>ogmo-light</code> and <code>ogmo-free</code> primary agents.</li>
+  <li><strong>Build and plan models.</strong> Sets the built-in <code>build</code> and <code>plan</code> agents' models to the pick for the selected tier, resolved through the active profile.</li>
   <li><strong>GSD add-on.</strong> When open-gsd agents are present, sets each <code>gsd-*</code> agent's model at runtime.</li>
 </ol>
 <p>A single <code>profile</code> (<code>standard</code>, <code>budget</code> or <code>free</code>) applies to both OpenCode and GSD unless <code>opencodeProfile</code> or <code>gsdProfile</code> overrides that surface.</p>
