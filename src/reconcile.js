@@ -90,8 +90,10 @@ export function agentMatches(current, want) {
  * `gsd: "off"`, `gsd-*` agents are never touched, not even via an override.
  * With `defaultTier: "off"` the tier-derived `build`/`plan` model is not
  * applied (an explicit per-agent override for them, if configured, still
- * wins last, as for any present agent).
- * @param {{ tiers: Record<string, string> | null, presentIds?: readonly string[], gsdMode?: string, profile?: string, gsdProfile?: string, gsdTiers?: Record<string, string>, overrides?: Record<string, string>, defaultTier?: string, onUnknown?: (agentId: string) => void }} input
+ * wins last, as for any present agent). When a resolved tier's model is `null`
+ * (unavailable, e.g. an empty `free` tier), that target is skipped and
+ * `onUnavailable` is called so existing models remain untouched.
+ * @param {{ tiers: Record<string, string | null> | null, presentIds?: readonly string[], gsdMode?: string, profile?: string, gsdProfile?: string, gsdTiers?: Record<string, string>, overrides?: Record<string, string>, defaultTier?: string, onUnknown?: (agentId: string) => void, onUnavailable?: (agentId: string, tier: string) => void }} input
  * @returns {DesiredState}
  */
 export function computeDesired(input) {
@@ -100,10 +102,12 @@ export function computeDesired(input) {
   const tiers = input.tiers;
   const profileMap = resolveProfileMap(input.profile);
   const defaultTier = input.defaultTier ?? "balanced";
+  const mappedDefaultTier =
+    defaultTier !== "off" ? (profileMap[defaultTier] ?? defaultTier) : null;
   /** @type {string | null} */
   const defaultModel =
-    tiers !== null && defaultTier !== "off"
-      ? (tiers[profileMap[defaultTier] ?? defaultTier] ?? null)
+    tiers !== null && mappedDefaultTier !== null
+      ? (tiers[mappedDefaultTier] ?? null)
       : null;
   if (tiers === null) {
     return { agents, defaultModel };
@@ -111,10 +115,16 @@ export function computeDesired(input) {
   const presentIds = input.presentIds ?? [];
   const gsdMode = input.gsdMode ?? "auto";
   const overrides = input.overrides ?? {};
+  const onUnavailable = input.onUnavailable;
 
   if (defaultModel !== null) {
     for (const agentId of BUILD_PLAN_AGENT_IDS) {
       agents.set(agentId, { model: defaultModel });
+    }
+  } else if (mappedDefaultTier !== null && tiers[mappedDefaultTier] === null) {
+    onUnavailable?.("default", mappedDefaultTier);
+    for (const agentId of BUILD_PLAN_AGENT_IDS) {
+      onUnavailable?.(agentId, mappedDefaultTier);
     }
   }
 
@@ -126,7 +136,15 @@ export function computeDesired(input) {
     onUnknown: input.onUnknown,
   });
   for (const [agentId, tier] of Object.entries(gsdAgentTiers)) {
-    agents.set(agentId, { model: tiers[tier] });
+    // Explicit overrides are handled in the loop below (and win last), so avoid
+    // calling onUnavailable twice for the same agent.
+    if (Object.prototype.hasOwnProperty.call(overrides, agentId)) continue;
+    const model = tiers[tier];
+    if (model === null || model === undefined) {
+      if (model === null) onUnavailable?.(agentId, tier);
+      continue;
+    }
+    agents.set(agentId, { model });
   }
 
   const present = new Set(presentIds);
@@ -135,6 +153,11 @@ export function computeDesired(input) {
     if (!present.has(agentId) && !BUILD_PLAN_AGENT_ID_SET.has(agentId)) continue;
     const model = tiers[tier];
     if (model === undefined) continue;
+    if (model === null) {
+      agents.delete(agentId);
+      onUnavailable?.(agentId, tier);
+      continue;
+    }
     const existing = agents.get(agentId);
     if (existing) {
       agents.set(agentId, { ...existing, model });
