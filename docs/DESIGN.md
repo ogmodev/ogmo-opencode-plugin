@@ -500,7 +500,9 @@ exponential backoff (5 minutes doubling per consecutive failure, ±20% jitter, c
 1. Fetch the payload: HTTPS only, 20 s timeout, 5 MB cap, at most 3 redirects and every
    redirect must stay HTTPS, then JSON parse.
 2. Validate `schema_version === 1`, the plan entry, the workload profile and every tier model id
-   (`^opencode-go/[A-Za-z0-9][A-Za-z0-9._-]*$`).
+   (`^opencode-go/[A-Za-z0-9][A-Za-z0-9._-]*$`). An empty `tiers.free` (`""` or `null`) is
+   normalized to `null` (unavailable); any target resolving to `free` is skipped with a
+   warning so existing models stay untouched rather than failing or falling back to a paid tier.
 3. Select the four tier models. `plans.<plan>.profiles.<workload>.tiers` is primary; for
    `general`, `plans.<plan>.tiers` is a fallback.
 4. If the payload hash or the four selected tier models match what was last applied, probe the

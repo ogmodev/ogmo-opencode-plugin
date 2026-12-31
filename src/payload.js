@@ -26,7 +26,7 @@ const MAX_PAYLOAD_BYTES = 5 * 1024 * 1024;
 export const MODEL_ID_PATTERN = /^opencode-go\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
- * @typedef {Record<string, string>} TierModels
+ * @typedef {Record<string, string | null>} TierModels
  * @typedef {{ tiers: TierModels, generatedAt: string | null }} Selection
  * @typedef {{ fetchImpl?: typeof fetch, timeoutMs?: number, maxBytes?: number }} FetchOptions
  */
@@ -69,6 +69,12 @@ function parseSelection(value) {
   } else {
     for (const tier of TIERS) {
       const model = tiersValue[tier];
+      // The optimizer publishes "" when no free-tier model is available. Accept
+      // "" and null as unavailable (normalized to null) while still rejecting
+      // invalid model ids and empty paid tiers.
+      if (tier === "free" && (model === "" || model === null)) {
+        continue;
+      }
       if (typeof model !== "string") {
         issues.push(`tiers.${tier}: expected a string`);
       } else if (!MODEL_ID_PATTERN.test(model)) {
@@ -85,7 +91,10 @@ function parseSelection(value) {
       heavy: /** @type {string} */ (tiers.heavy),
       balanced: /** @type {string} */ (tiers.balanced),
       light: /** @type {string} */ (tiers.light),
-      free: /** @type {string} */ (tiers.free),
+      free:
+        typeof tiers.free === "string" && tiers.free !== ""
+          ? tiers.free
+          : null,
     },
     generatedAt:
       typeof value.generated_at === "string" ? value.generated_at : undefined,

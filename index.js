@@ -154,7 +154,7 @@ export default {
     let inFlightRefresh = null;
     /** @type {unknown[]} */
     const registrations = [];
-    /** @type {Record<string, string> | null} */
+    /** @type {Record<string, string | null> | null} */
     let currentTiers = null;
     /** @type {string | null} */
     let currentGeneratedAt = null;
@@ -177,6 +177,8 @@ export default {
     const noticedDefaultMismatches = new Set();
     /** @type {Set<string>} */
     const unknownLogged = new Set();
+    /** @type {Set<string>} */
+    const unavailableLogged = new Set();
     /** @type {Set<string>} */
     const editorGetLogged = new Set();
     // The hash of the fetched payload whose desired state was last verified
@@ -217,6 +219,27 @@ export default {
       if (unknownLogged.has(agentId)) return;
       unknownLogged.add(agentId);
       log(`${LOG_PREFIX} unknown gsd agent ${agentId}; defaulting to ${gsdTierMap.standard}`);
+    };
+
+    /**
+     * @param {string} target
+     * @param {string} tier
+     */
+    const noteUnavailable = (target, tier) => {
+      const key = `${target}:${tier}`;
+      if (unavailableLogged.has(key)) return;
+      unavailableLogged.add(key);
+      log(
+        `${LOG_PREFIX} warning: tier ${tier} is empty in the payload; ` +
+          `skipping ${target} and keeping its existing model`,
+      );
+    };
+
+    /** @param {Record<string, string | null>} tiers */
+    const resetUnavailableIfFilled = (tiers) => {
+      if (Object.values(tiers).every((value) => value !== null)) {
+        unavailableLogged.clear();
+      }
     };
 
     /** @param {string} tier @returns {string | null} */
@@ -289,7 +312,7 @@ export default {
             metaMemory?.sha256 !== null &&
             metaMemory?.sha256 !== undefined &&
             appliedMemory.defaultModel === cachedDefaultModel &&
-            (defaultTierKey === null
+            (defaultTierKey === null || cachedDefaultModel === null
               ? !hasBuildPlanOverride
               : BUILD_PLAN_AGENT_IDS.every(
                   (agentId) => appliedMemory.agents[agentId] === cachedDefaultModel,
@@ -341,6 +364,7 @@ export default {
         overrides: options.agents,
         defaultTier: options.defaultTier,
         onUnknown: noteUnknownGsd,
+        onUnavailable: noteUnavailable,
       });
       applyDesiredToEditor(editor, desired.agents, (agentId, error) => {
         if (editorGetLogged.has(agentId)) return;
@@ -793,6 +817,7 @@ export default {
       if (disposed) return { outcome: "skipped" };
 
       currentTiers = selection.tiers;
+      resetUnavailableIfFilled(currentTiers);
       currentGeneratedAt = selection.generatedAt;
       metaMemory = {
         fetchedAt,
@@ -847,6 +872,7 @@ export default {
         overrides: options.agents,
         defaultTier: options.defaultTier,
         onUnknown: noteUnknownGsd,
+        onUnavailable: noteUnavailable,
       });
       const nextApplied = appliedFromDesired(desired);
       const diff = diffDesired(appliedMemory, nextApplied);
@@ -895,7 +921,7 @@ export default {
       log(
         `${LOG_PREFIX} refreshed plan=${options.plan} workload=${options.workload} ` +
           `heavy=${currentTiers.heavy} balanced=${currentTiers.balanced} ` +
-          `light=${currentTiers.light} free=${currentTiers.free} ` +
+          `light=${currentTiers.light} free=${currentTiers.free ?? "(none)"} ` +
           `agentsChanged=${diff.changedAgentIds.length}`,
       );
       return { outcome: "updated" };

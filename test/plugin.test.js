@@ -2240,3 +2240,64 @@ test("transform disposal failures are logged during cleanup", async () => {
   );
   assert.ok(fake.records.disposeCalls.length >= 2);
 });
+
+test("empty free tier does not fail refresh and skips affected agents with a warning", async () => {
+  const tiersNoFree = { ...TIERS_A, free: "" };
+  const fake = createFakeCtx({
+    options: { profile: "budget" },
+    loadedAgents: [
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+      { id: "gsd-codebase-mapper", model: "stale/mapper-old", mode: "subagent", description: "Mapper" },
+    ],
+  });
+  const { logs, deps } = baseDeps({ fetchImpl: fetchReturning(makePayload(tiersNoFree)) });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  await flush();
+
+  assert.equal(logs.some((line) => line.includes("refresh failed")), false, logs.join("\n"));
+  assert.ok(logs.some((line) => line.includes("free=(none)")), logs.join("\n"));
+  assert.ok(
+    logs.some(
+      (line) =>
+        line.includes("warning: tier free is empty in the payload") &&
+        line.includes("gsd-codebase-mapper"),
+    ),
+    logs.join("\n"),
+  );
+  assertBuildPlan(fake, "a-light");
+  assert.equal(fake.effectiveDefaultString(), TIERS_A.light);
+  assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "a-balanced");
+  assert.equal(fake.effectiveAgent("gsd-codebase-mapper")?.model?.id, "mapper-old");
+  assert.equal(fake.effectiveAgent("gsd-codebase-mapper")?.model?.providerID, "stale");
+
+  await cleanup();
+});
+
+test("profile free with empty free tier leaves existing default and agents untouched", async () => {
+  const tiersNoFree = { ...TIERS_A, free: "" };
+  const fake = createFakeCtx({
+    options: { profile: "free" },
+    loadedAgents: [
+      { id: "build", model: "stale/build-old", mode: "primary", description: "Build" },
+      { id: "plan", model: "stale/plan-old", mode: "primary", description: "Plan" },
+      { id: "gsd-planner", model: "stale/planner-old", mode: "subagent", description: "Planner" },
+    ],
+  });
+  const { logs, deps } = baseDeps({ fetchImpl: fetchReturning(makePayload(tiersNoFree)) });
+  const cleanup = await plugin.setup(fake.ctx, deps);
+  await fake.settle();
+  await flush();
+
+  assert.equal(logs.some((line) => line.includes("refresh failed")), false, logs.join("\n"));
+  assert.equal(fake.effectiveDefaultString(), null);
+  assert.equal(fake.effectiveAgent("build")?.model?.id, "build-old");
+  assert.equal(fake.effectiveAgent("plan")?.model?.id, "plan-old");
+  assert.equal(fake.effectiveAgent("gsd-planner")?.model?.id, "planner-old");
+  assert.ok(
+    logs.some((line) => line.includes("skipping gsd-planner")),
+    logs.join("\n"),
+  );
+
+  await cleanup();
+});

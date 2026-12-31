@@ -44,7 +44,9 @@ In priority order:
 It refreshes the payload on a schedule (default every 4 hours, retrying failures sooner with
 capped exponential backoff; short-lived processes like `opencode run` use the shared cache
 instead), is idempotent, and never fails silently: a failed refresh keeps the last good payload
-and logs a visible `[ogmo]` error.
+and logs a visible `[ogmo]` error. When the payload publishes no free-tier model (`""` or
+`null`), `free` is treated as unavailable rather than an error: any target mapped to `free` is
+skipped with a warning and keeps its existing model (no paid tier is substituted).
 
 ## Install
 

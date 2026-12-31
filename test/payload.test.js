@@ -165,6 +165,35 @@ test("selectTiers rejects a bad tier model on the plan fallback path", () => {
   assert.match(error.message, /tiers\.free/);
 });
 
+for (const emptyFree of ["", null]) {
+  test(`selectTiers normalizes empty free tier (${JSON.stringify(emptyFree)}) to null`, () => {
+    const clone = cloneUnknown(FIXTURE);
+    const tiers = asRecord(workloadEntry(clone, "go", "general").tiers, "tiers");
+    tiers.free = emptyFree;
+    const selection = selectTiers(clone, "go", "general");
+    assert.equal(selection.tiers.free, null);
+    assert.equal(selection.tiers.heavy, fixtureTiers(FIXTURE, "go", "general").heavy);
+  });
+}
+
+test("selectTiers accepts an empty free tier on the plan fallback path", () => {
+  const clone = cloneUnknown(FIXTURE);
+  const plan = planEntry(clone, "go");
+  delete plan.profiles;
+  const tiers = asRecord(plan.tiers, "plans.go.tiers");
+  tiers.free = "";
+  const selection = selectTiers(clone, "go", "general");
+  assert.equal(selection.tiers.free, null);
+});
+
+test("selectTiers rejects a missing free tier", () => {
+  const clone = cloneUnknown(FIXTURE);
+  const tiers = asRecord(workloadEntry(clone, "go", "general").tiers, "tiers");
+  delete tiers.free;
+  const error = thrownBy(() => selectTiers(clone, "go", "general"));
+  assert.match(error.message, /tiers\.free/);
+});
+
 test("selectTiers rejects a missing tier", () => {
   const clone = cloneUnknown(FIXTURE);
   const tiers = asRecord(workloadEntry(clone, "go", "general").tiers, "tiers");

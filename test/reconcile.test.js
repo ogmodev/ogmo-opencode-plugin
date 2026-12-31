@@ -513,3 +513,58 @@ test("diffDesired: an agent dropping out of desired counts as changed", () => {
   assert.equal(diff.agentsChanged, true);
   assert.ok(diff.changedAgentIds.includes("gsd-gone"));
 });
+
+test("computeDesired skips agents mapped to an empty free tier and calls onUnavailable", () => {
+  /** @type {Array<[string, string]>} */
+  const unavailable = [];
+  const tiersNoFree = { ...TIERS, free: null };
+
+  const budget = computeDesired({
+    tiers: tiersNoFree,
+    presentIds: ["gsd-planner", "gsd-executor", "gsd-codebase-mapper"],
+    profile: "budget",
+    onUnavailable: (agentId, tier) => unavailable.push([agentId, tier]),
+  });
+  assertBuildPlan(budget, TIERS.light);
+  assert.equal(budget.defaultModel, TIERS.light);
+  assert.equal(budget.agents.get("gsd-planner")?.model, TIERS.balanced);
+  assert.equal(budget.agents.get("gsd-executor")?.model, TIERS.light);
+  assert.equal(budget.agents.has("gsd-codebase-mapper"), false);
+  assert.deepEqual(unavailable, [["gsd-codebase-mapper", "free"]]);
+
+  /** @type {Array<[string, string]>} */
+  const freeUnavailable = [];
+  const allFree = computeDesired({
+    tiers: tiersNoFree,
+    presentIds: ["gsd-planner"],
+    profile: "free",
+    onUnavailable: (agentId, tier) => freeUnavailable.push([agentId, tier]),
+  });
+  assert.equal(allFree.defaultModel, null);
+  assert.equal(allFree.agents.size, 0);
+  assert.deepEqual(freeUnavailable, [
+    ["default", "free"],
+    ["build", "free"],
+    ["plan", "free"],
+    ["gsd-planner", "free"],
+  ]);
+});
+
+test("computeDesired removes earlier mapping when an explicit override points at an empty free tier", () => {
+  /** @type {Array<[string, string]>} */
+  const unavailable = [];
+  const desired = computeDesired({
+    tiers: { ...TIERS, free: null },
+    presentIds: ["gsd-planner"],
+    overrides: { build: "free", "gsd-planner": "free" },
+    onUnavailable: (agentId, tier) => unavailable.push([agentId, tier]),
+  });
+  assert.equal(desired.defaultModel, TIERS.balanced);
+  assert.equal(desired.agents.has("build"), false);
+  assert.equal(desired.agents.get("plan")?.model, TIERS.balanced);
+  assert.equal(desired.agents.has("gsd-planner"), false);
+  assert.deepEqual(unavailable, [
+    ["build", "free"],
+    ["gsd-planner", "free"],
+  ]);
+});
